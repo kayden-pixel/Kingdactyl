@@ -21,5 +21,8 @@
     "test": "npm run test --workspace=server",
     "typecheck": "npm run typecheck --workspace=server && npm run typecheck --workspace=web",
     "setup": "node scripts/setup.mjs"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
   }
 }
