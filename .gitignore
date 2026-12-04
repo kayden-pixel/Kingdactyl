@@ -1,35 +1,24 @@
-# Credentials and private deployment files
 .env
 .env.*
 !.env.example
 *credentials*
 *.pem
 *.key
-*.p12
-*.pfx
-# Dependencies and build output
 node_modules/
 dist/
 build/
-target/
-.gradle/
-# Private state and Minecraft data
-data/
-logs/
-backups/
-world*/
-playerdata/
-plugins/
+/data/
+/minecraft/
+/backups/
+/logs/
 *.db
 *.db-*
 *.sqlite*
 *.log
 *.zip
 *.tgz
-*.tar*
 *.jar
-# Local tools
 .vscode/
 .idea/
-.DS_Store
-Thumbs.db
+audit-production.json
+test-results.txt
