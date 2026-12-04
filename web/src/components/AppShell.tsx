@@ -1,3 +1,4 @@
+import { AIChat } from './AIChat';
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -161,7 +162,7 @@ export function AppShell() {
           ))}
         </nav>
 
-        <div className="sidebar-footer">
+        <div className="sidebar-footer"><a href="https://discord.gg/uwDzfsysVs" target="_blank" rel="noreferrer" aria-label="Community Discord">Discord ↗</a>
           <div className="sidebar-user">
             <span className="avatar" aria-hidden="true">
               {(user?.username ?? '?').slice(0, 2)}
@@ -218,6 +219,7 @@ export function AppShell() {
 
         <main className="content">
           <Outlet />
+          <AIChat />
         </main>
       </div>
     </div>

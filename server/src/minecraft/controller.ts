@@ -89,6 +89,7 @@ export class MinecraftController extends EventEmitter {
   private lineRemainder = '';
   private startedAt: number | null = null;
   private stopping = false;
+  private startPending = false;
   private lastExitCode: number | null = null;
 
   /** Until this time the lines that arrive belong to an internal command. */
@@ -261,6 +262,12 @@ export class MinecraftController extends EventEmitter {
    * instance cannot create a duplicate server.
    */
   async start(): Promise<void> {
+    if (this.startPending) throw new Error('Minecraft startup is already pending.');
+    this.startPending = true;
+    try { await this.startExclusive(); } finally { this.startPending = false; }
+  }
+
+  private async startExclusive(): Promise<void> {
     if (this.child) {
       throw new Error('The Minecraft server is already running.');
     }
@@ -447,6 +454,10 @@ export class MinecraftController extends EventEmitter {
     this.lineRemainder += chunk;
     const parts = this.lineRemainder.split(/\r?\n/);
     this.lineRemainder = parts.pop() ?? '';
+    if (this.lineRemainder.length > 32_768) {
+      this.push(stream, this.lineRemainder.slice(0, 32_768));
+      this.lineRemainder = '';
+    }
     for (const part of parts) {
       this.push(stream, part);
     }
@@ -459,7 +470,7 @@ export class MinecraftController extends EventEmitter {
       stream,
       // Paper colour codes are removed here so the console, the log file and
       // the parsers all work with plain text.
-      text: stripAnsi(text),
+      text: stripAnsi(text).slice(0, 32_768),
       // Lines that belong to the panel's own checks are marked, so the
       // console can hide them without losing them.
       internal: options.internal ?? Date.now() < this.internalUntil,
@@ -472,6 +483,12 @@ export class MinecraftController extends EventEmitter {
 
     if (this.options.logFile) {
       try {
+        if (fs.existsSync(this.options.logFile) && fs.statSync(this.options.logFile).size >= 16 * 1024 * 1024) {
+          for (let i = 3; i >= 1; i--) {
+            const from = i === 1 ? this.options.logFile : `${this.options.logFile}.${i - 1}`;
+            if (fs.existsSync(from)) fs.renameSync(from, `${this.options.logFile}.${i}`);
+          }
+        }
         fs.appendFileSync(
           this.options.logFile,
           `${new Date(line.at).toISOString()} [${stream}]${line.internal ? ' [internal]' : ''} ${line.text}\n`,
@@ -514,7 +531,9 @@ export class MinecraftController extends EventEmitter {
     if (!this.options.logFile) return [];
     try {
       if (!fs.existsSync(this.options.logFile)) return [];
-      const raw = fs.readFileSync(this.options.logFile, 'utf8');
+      const fd = fs.openSync(this.options.logFile, 'r');
+      let raw: string;
+      try { const size = fs.fstatSync(fd).size; const buffer = Buffer.alloc(Math.min(size, 1024 * 1024)); fs.readSync(fd, buffer, 0, buffer.length, Math.max(0, size-buffer.length)); raw = buffer.toString('utf8'); } finally { fs.closeSync(fd); }
       const lines = raw.split(/\r?\n/).filter(Boolean).slice(-maxLines);
       const restored: ConsoleLine[] = [];
       for (const raw2 of lines) {

@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { consoleApi } from '../lib/api';
 import { useSocket, useSocketEvent } from '../hooks/useSocket';
@@ -26,6 +27,9 @@ export function ConsolePage() {
   const [lines, setLines] = useState<ConsoleLine[]>([]);
   const [filter, setFilter] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
+  const [showErrors, setShowErrors] = useState(true);
+  const [unreadErrors, setUnreadErrors] = useState(0);
+  useEffect(()=>{let alive=true;const poll=()=>fetch('/api/errors',{credentials:'include'}).then(r=>r.ok?r.json():null).then(d=>{if(alive&&d)setUnreadErrors(d.unread);}).catch(()=>undefined);void poll();const t=setInterval(()=>void poll(),15000);return()=>{alive=false;clearInterval(t);};},[]);
   const [showInternal, setShowInternal] = useState(false);
   const [command, setCommand] = useState('');
   const [history, setHistory] = useState<string[]>([]);
@@ -129,10 +133,11 @@ export function ConsolePage() {
     const needle = filter.trim().toLowerCase();
     // The panel's own status checks are hidden by default so the console
     // shows real server output instead of polling noise.
-    const base = showInternal ? lines : lines.filter((line) => !line.internal);
+    const internalFiltered = showInternal ? lines : lines.filter((line) => !line.internal);
+    const base = showErrors ? internalFiltered : internalFiltered.filter(line=>!(/ERROR|SEVERE|Exception|^\s+at /.test(line.text)));
     if (!needle) return base;
     return base.filter((line) => line.text.toLowerCase().includes(needle));
-  }, [lines, filter, showInternal]);
+  }, [lines, filter, showInternal, showErrors]);
 
   const commandPending = useRef(false);
   const submitCommand = useCallback(async () => {
@@ -235,7 +240,7 @@ export function ConsolePage() {
             previously sent commands.
           </p>
         </div>
-        <div className="page-actions">
+        <div className="page-actions"><Link to="/errors">Errors ({unreadErrors})</Link><label><input type="checkbox" checked={showErrors} onChange={e=>setShowErrors(e.target.checked)}/> Show Errors</label>
           <span
             className="badge"
             title={

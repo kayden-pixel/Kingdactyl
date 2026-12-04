@@ -1,3 +1,4 @@
+import { AIConfiguration } from '../components/AIConfiguration';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { auth as authApi, brand as brandApi, database as databaseApi, settings as settingsApi } from '../lib/api';
 import { useAsync } from '../hooks/useAsync';
@@ -555,6 +556,7 @@ export function SettingsPage() {
         )}
       </Card>
 
+      <Card title="About"><p>Kingdactyl — created by kayden-pixel. Independently self-hosted.</p><a href="https://discord.gg/uwDzfsysVs" target="_blank" rel="noreferrer">Community Discord</a></Card>
       <Card title="Account">
         <div className="kv-list">
           <div className="kv-row">
@@ -578,6 +580,7 @@ export function SettingsPage() {
           </Button>
         </div>
       </Card>
+      {can('settings:manage') && <AIConfiguration />}
     </div>
   );
 }

@@ -1,3 +1,5 @@
+import { aiRouter } from './ai/router.js';
+import { ErrorStore, report, redact } from './diagnostics/errors.js';
 import { AppliedState } from './minecraft/applied-state.js';
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import cookieParser from 'cookie-parser';
@@ -89,14 +91,17 @@ export class KingDactylServer {
   });
   private readonly runningPlugins = new Map<string, boolean>();
   private readonly appliedState: AppliedState;
+  private readonly errors: ErrorStore;
   private httpServer: ReturnType<Express['listen']> | null = null;
   private io: SocketServer | null = null;
+  private socketTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly config: Config,
     private readonly db: Db,
   ) {
     this.app = express();
+    this.errors = new ErrorStore(db);
     this.sessions = new SessionManager(db, config.sessionSecret, config.sessionHours);
     this.audit = new AuditLog(db);
     this.controller = new MinecraftController({
@@ -110,6 +115,7 @@ export class KingDactylServer {
     this.configEditor = new ConfigEditor(config, db);
     this.appliedState = new AppliedState(config.serverDir, path.join(config.dataDir, 'applied-startup.json'));
     this.controller.on('line', line => {
+      this.errors.ingest(line);
       const match = /\[(.+?)\] (Enabling|Disabling) (.+?) v/.exec(line.text);
       if (match) this.runningPlugins.set(match[3]!, match[2] === 'Enabling');
       const failed = /Error occurred while enabling (\S+)/.exec(line.text);
@@ -190,10 +196,12 @@ export class KingDactylServer {
   }
 
   async stop(): Promise<void> {
+    if (this.socketTimer) clearInterval(this.socketTimer);
+    this.socketTimer = null;
     this.monitor.stop();
     this.scheduler.stop();
 
-    if (this.controller.currentState === 'online') {
+    if (['online', 'starting', 'stopping'].includes(this.controller.currentState)) {
       await this.controller.stop().catch(() => undefined);
     }
 
@@ -351,6 +359,29 @@ export class KingDactylServer {
 
   private registerRoutes(): void {
     const api = express.Router();
+
+    api.get('/errors', requirePermission('server:console'), (req,res)=>res.json({errors:this.errors.list(),unread:this.errors.unread(req.authUser!.id)}));
+    api.post('/errors/read', requirePermission('server:console'), (req,res)=>{ this.errors.read(req.authUser!.id); res.json({ok:true}); });
+    api.post('/errors/:id/resolve', requirePermission('server:command'), (req,res)=>{ this.errors.resolve(String(req.params.id)); this.audit.record({actor:this.actor(req),action:'errors.resolve',target:String(req.params.id)}); res.json({ok:true}); });
+    api.get('/errors/:id/report', requirePermission('server:console'), (req,res)=>{
+      const error=this.errors.get(String(req.params.id));
+      if(!error){res.status(404).json({error:'not_found'});return;}
+      const format=String(req.query.format??'html');
+      const environment={panel:'Kingdactyl',minecraft:'not recorded',java:'not recorded'};
+      res.setHeader('Cache-Control','no-store');
+      res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; sandbox");
+      if(format==='json') {res.json({...error,environment});return;}
+      if(format==='txt') {res.type('text/plain').send(redact(JSON.stringify({...error,environment},null,2)));return;}
+      res.type('html').send(report(error,environment));
+    });
+
+    api.use('/ai', aiRouter(this.db,this.config,{
+      status:()=>({state:this.controller.currentState}),
+      logs:()=>this.controller.getLines({limit:100}).map(line=>({...line,text:redact(line.text)})),
+      plugins:()=>fs.existsSync(path.join(this.config.serverDir,'plugins'))?fs.readdirSync(path.join(this.config.serverDir,'plugins')).filter(name=>name.endsWith('.jar')):[],
+      start:()=>this.controller.start(),stop:()=>this.controller.stop(),restart:()=>this.controller.restart(),
+      backup:()=>this.backups.create({origin:'manual',includesWorlds:true}),
+    },(actor,action)=>this.audit.record({actor,action})));
 
     // -- health -------------------------------------------------------------
     api.get('/health', (req, res) => {
@@ -2415,6 +2446,14 @@ export class KingDactylServer {
       // The session cookie authenticates the handshake.
       cookie: { name: 'kingdactyl_session', httpOnly: true, sameSite: 'strict' },
       cors: { origin: false },
+      allowRequest: (req, done) => {
+        const origin=req.headers.origin;
+        if(!origin){done(null,true);return;}
+        try {
+          const expected=this.config.panelUrl ? new URL(this.config.panelUrl).origin : `http://${req.headers.host}`;
+          done(null,new URL(origin).origin===expected);
+        } catch {done(null,false);}
+      },
     });
 
     this.io.use((socket, next) => {
@@ -2424,26 +2463,45 @@ export class KingDactylServer {
         next(new Error('unauthorized'));
         return;
       }
+      if (!effectivePermissions(resolved.user.role, resolved.user.sections).includes('server:view')) { next(new Error('forbidden')); return; }
       socket.data.user = resolved.user;
       socket.data.sessionId = resolved.sessionId;
       next();
     });
 
+    const authorized = (socket: import('socket.io').Socket, permission: Permission): boolean => {
+      const token = parseCookies(socket.handshake.headers.cookie ?? '').kingdactyl_session;
+      const current = this.sessions.resolve(token);
+      if (!current) { socket.disconnect(true); return false; }
+      return effectivePermissions(current.user.role, current.user.sections).includes(permission);
+    };
+    const broadcast = (permission: Permission, event: string, data: unknown): void => {
+      for (const socket of this.io?.sockets.sockets.values() ?? []) {
+        if (authorized(socket, permission)) socket.emit(event, data);
+      }
+    };
     this.io.on('connection', (socket) => {
+      socket.use(([event], next) => {
+        const permission: Permission = event === 'console:command' ? 'server:command' : 'server:console';
+        if (!authorized(socket, permission)) { next(new Error('forbidden')); return; }
+        if (!this.apiLimiter.check(`socket:${socket.data.sessionId}`).allowed) {next(new Error('rate_limited'));return;}
+        next();
+      });
       this.sessions.touch(socket.data.sessionId as string);
 
       // Send the recent console history so a reconnecting client is
       // immediately in sync.
-      socket.emit('console:history', {
+      if (authorized(socket, 'server:console')) socket.emit('console:history', {
         lines: this.controller.getLines({ limit: 500 }),
       });
       socket.emit('server:state', this.controller.currentState);
 
       socket.on('console:command', (payload: { command?: string }) => {
         const command = String(payload?.command ?? '').trim();
-        if (!command || command.includes('\n')) return;
+        if (!command || command.length > 2048 || /[\r\n\0]/.test(command)) return;
         try {
           this.controller.sendCommand(command);
+          this.audit.record({actor:socket.data.user.username,action:'console.command',target:'minecraft'});
         } catch {
           // The server is offline; the client shows the state already.
         }
@@ -2461,23 +2519,24 @@ export class KingDactylServer {
     });
 
     this.controller.on('line', (line) => {
-      this.io?.emit('console:line', line);
+      broadcast('server:console', 'console:line', line);
     });
 
     this.controller.on('state', (state) => {
-      this.io?.emit('server:state', state);
+      broadcast('server:view', 'server:state', state);
     });
 
     this.controller.on('issue', (issue) => {
       this.issues.unshift(issue);
       this.issues = this.issues.slice(0, 50);
-      this.io?.emit('issue', issue);
+      broadcast('server:console', 'issue', issue);
     });
 
     // Push a performance sample to every connected client.
-    setInterval(() => {
+    this.socketTimer = setInterval(() => {
+      for (const socket of this.io?.sockets.sockets.values() ?? []) authorized(socket, 'server:view');
       void this.monitor.sample().then((snapshot) => {
-        this.io?.emit('metrics', snapshot);
+        broadcast('performance:view', 'metrics', snapshot);
       });
     }, this.config.metricsIntervalMs).unref?.();
   }
@@ -2491,7 +2550,7 @@ function parseCookies(header: string): Record<string, string> {
     if (index === -1) continue;
     const name = part.slice(0, index).trim();
     const value = part.slice(index + 1).trim();
-    if (name) cookies[name] = decodeURIComponent(value);
+    if (name) { try { cookies[name] = decodeURIComponent(value); } catch { /* malformed cookies do not authenticate */ } }
   }
   return cookies;
 }

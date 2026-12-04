@@ -34,6 +34,11 @@ export class BackupManager {
 
   /** Creates a backup now. */
   async create(options: { origin: 'manual' | 'scheduled'; includesWorlds: boolean }): Promise<Backup> {
+    if (this.controller.currentState !== 'offline' && this.controller.currentState !== 'crashed') {
+      throw new Error('Stop Minecraft before creating a consistent backup.');
+    }
+    const nested = path.relative(this.config.serverDir, this.config.backupDir);
+    if (nested === '' || (!nested.startsWith('..') && !path.isAbsolute(nested))) throw new Error('Backup directory must be outside the Minecraft directory.');
     const id = randomUUID();
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const fileName = `backup-${stamp}.tar.gz`;
@@ -151,6 +156,10 @@ export class BackupManager {
       throw new Error('That backup archive is no longer available.');
     }
 
+    const record = this.db.prepare('SELECT checksum FROM backups WHERE id = ?').get(id) as {checksum: string | null} | undefined;
+    if (!record?.checksum || await this.checksum(archivePath) !== record.checksum) throw new Error('Backup checksum verification failed.');
+    // Only locally created, integrity-verified archives are restored. Keep a rollback copy.
+    await this.create({origin: 'manual', includesWorlds: true});
     await runCommand('tar', ['-xzf', archivePath, '-C', this.config.serverDir]);
   }
 
@@ -190,8 +199,9 @@ export class BackupManager {
 
   private async checksum(filePath: string): Promise<string | null> {
     try {
-      const buffer = await fs.readFile(filePath);
-      return createHash('sha256').update(buffer).digest('hex');
+      const hash = createHash('sha256');
+      for await (const chunk of fsSync.createReadStream(filePath)) hash.update(chunk);
+      return hash.digest('hex');
     } catch {
       return null;
     }

@@ -330,6 +330,8 @@ export class FileManager {
 
     const targetReal = fsSync.realpathSync(targetDir);
     let extracted = 0;
+    let expandedBytes = 0;
+    let entries = 0;
 
     await new Promise<void>((resolve, reject) => {
       yauzl.open(archivePath, { lazyEntries: true }, (openError, zipfile) => {
@@ -341,6 +343,10 @@ export class FileManager {
         zipfile.on('error', reject);
 
         zipfile.on('entry', (entry: yauzl.Entry) => {
+          expandedBytes += entry.uncompressedSize;
+          if (++entries > 4096 || expandedBytes > 512 * 1024 * 1024) {
+            zipfile.close(); reject(new FileAccessError('Archive exceeds extraction limits.', 400)); return;
+          }
           const entryName = entry.fileName.replace(/\\/g, '/');
 
           // Reject absolute paths and traversal.
@@ -351,6 +357,8 @@ export class FileManager {
           }
 
           const destination = path.resolve(targetDir, entryName);
+          try { this.resolve(this.toRelative(destination)); }
+          catch (error) { zipfile.close(); reject(error); return; }
           const relative = path.relative(targetReal, destination);
           if (relative.startsWith('..') || path.isAbsolute(relative)) {
             zipfile.close();
@@ -382,7 +390,8 @@ export class FileManager {
 
             fs.mkdir(path.dirname(destination), { recursive: true })
               .then(() => {
-                const out = fsSync.createWriteStream(destination);
+                // Refuse replacement and final symlink traversal. Caller must move old files first.
+                const out = fsSync.createWriteStream(destination, { flags: 'wx' });
                 stream.pipe(out);
                 out.on('close', () => {
                   extracted += 1;
