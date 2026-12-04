@@ -40,7 +40,14 @@ async def research(source: str, query: str, transport=None) -> list[dict]:
         if source == "modrinth" and not re.fullmatch(r"[\w-]{1,100}", slug):
             continue
         project_type = item.get("project_type", "")
-        if source == "modrinth" and project_type not in {"mod", "plugin", "modpack", "resourcepack", "shader", "datapack"}:
+        if source == "modrinth" and project_type not in {
+            "mod",
+            "plugin",
+            "modpack",
+            "resourcepack",
+            "shader",
+            "datapack",
+        }:
             continue
         url = f"https://modrinth.com/{project_type}/{slug}" if source == "modrinth" else item.get("html_url", "")
         if not isinstance(url, str) or not url.startswith(("https://modrinth.com/", "https://github.com/")):
