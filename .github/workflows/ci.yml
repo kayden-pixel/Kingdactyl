@@ -15,3 +15,60 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run typecheck
+      - run: npm audit --omit=dev --audit-level=moderate
+  installation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: bash scripts/install.sh "$RUNNER_TEMP/kingdactyl-install" --with-ai
+      - name: Check installed private panel health
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/kingdactyl-install"
+          KINGDACTYL_PORT=18084 node --env-file=.env server/dist/index.js > smoke.log 2>&1 &
+          panel_pid=$!
+          trap 'kill "$panel_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:18084/api/health; then
+              test "$(curl --silent -o /dev/null -w '%{http_code}' http://127.0.0.1:18084/api/errors)" = 401
+              exit 0
+            fi
+            sleep 1
+          done
+          cat smoke.log
+          exit 1
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: ai_engine/requirements.lock
+      - run: python -m pip install -r ai_engine/requirements.lock
+      - run: python -m pytest ai_engine/tests -q
+      - run: python -m ruff check ai_engine
+      - run: python -m ruff format --check ai_engine
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+      - run: gradle -p minecraft-plugin build --no-daemon
+      # No binary publication: live Paper/Discord validation is still outstanding.

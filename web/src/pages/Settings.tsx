@@ -1,4 +1,5 @@
 import { AIConfiguration } from '../components/AIConfiguration';
+import { DiscordConfiguration } from '../components/DiscordConfiguration';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { auth as authApi, brand as brandApi, database as databaseApi, settings as settingsApi } from '../lib/api';
 import { useAsync } from '../hooks/useAsync';
@@ -580,6 +581,7 @@ export function SettingsPage() {
           </Button>
         </div>
       </Card>
+      {can('settings:manage') && <DiscordConfiguration />}
       {can('settings:manage') && <AIConfiguration />}
     </div>
   );

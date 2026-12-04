@@ -1,4 +1,5 @@
 import { aiRouter } from './ai/router.js';
+import { DiscordBridge } from './integrations/discord.js';
 import { ErrorStore, report, redact } from './diagnostics/errors.js';
 import { AppliedState } from './minecraft/applied-state.js';
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
@@ -92,6 +93,7 @@ export class KingDactylServer {
   private readonly runningPlugins = new Map<string, boolean>();
   private readonly appliedState: AppliedState;
   private readonly errors: ErrorStore;
+  private readonly discord: DiscordBridge;
   private httpServer: ReturnType<Express['listen']> | null = null;
   private io: SocketServer | null = null;
   private socketTimer: ReturnType<typeof setInterval> | null = null;
@@ -104,6 +106,7 @@ export class KingDactylServer {
     this.errors = new ErrorStore(db);
     this.sessions = new SessionManager(db, config.sessionSecret, config.sessionHours);
     this.audit = new AuditLog(db);
+    this.discord = new DiscordBridge(db,config,(actor,action)=>this.audit.record({actor,action}));
     this.controller = new MinecraftController({
       config,
       logFile: `${config.dataDir}/console.log`,
@@ -183,6 +186,7 @@ export class KingDactylServer {
     // Socket.IO must be attached to the running HTTP server, so it is
     // created after the listener exists rather than in the constructor.
     this.registerSocket();
+    void this.discord.start();
   }
 
   /**
@@ -204,6 +208,7 @@ export class KingDactylServer {
     if (['online', 'starting', 'stopping'].includes(this.controller.currentState)) {
       await this.controller.stop().catch(() => undefined);
     }
+    this.discord.stop();
 
     // Closing the Socket.IO server also closes the HTTP listener.
     if (this.io) {
@@ -291,10 +296,10 @@ export class KingDactylServer {
 
     const message = error instanceof Error ? error.message : String(error);
     // Log the real error server side; the client gets a safe message.
-    console.error('[kingdactyl]', error);
+    console.error('[kingdactyl]', redact(error instanceof Error ? error.stack ?? error.message : String(error)));
     res.status(500).json({
       error: 'internal_error',
-      message: message || 'The request could not be completed.',
+      message: 'The request could not be completed. Check the private panel log for details.',
     });
   }
 
@@ -359,6 +364,7 @@ export class KingDactylServer {
 
   private registerRoutes(): void {
     const api = express.Router();
+    api.use(this.discord.router);
 
     api.get('/errors', requirePermission('server:console'), (req,res)=>res.json({errors:this.errors.list(),unread:this.errors.unread(req.authUser!.id)}));
     api.post('/errors/read', requirePermission('server:console'), (req,res)=>{ this.errors.read(req.authUser!.id); res.json({ok:true}); });
@@ -367,9 +373,10 @@ export class KingDactylServer {
       const error=this.errors.get(String(req.params.id));
       if(!error){res.status(404).json({error:'not_found'});return;}
       const format=String(req.query.format??'html');
-      const environment={panel:'Kingdactyl',minecraft:'not recorded',java:'not recorded'};
+      const environment: Record<string,string>={panel:'Kingdactyl',minecraft:'not recorded',java:'not recorded'};
+      try {const saved=JSON.parse(error.environment??'{}');for(const key of ['minecraft','java','pluginVersion'])if(typeof saved[key]==='string')environment[key]=saved[key].slice(0,80);}catch{/* Older reports may have no version snapshot. */}
       res.setHeader('Cache-Control','no-store');
-      res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; sandbox");
+      res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox");
       if(format==='json') {res.json({...error,environment});return;}
       if(format==='txt') {res.type('text/plain').send(redact(JSON.stringify({...error,environment},null,2)));return;}
       res.type('html').send(report(error,environment));
@@ -2208,9 +2215,11 @@ export class KingDactylServer {
 
     // -- branding ------------------------------------------------------------
     api.get('/brand', (_req, res) => {
+      const youtube = process.env.KINGDACTYL_CREATOR_YOUTUBE_URL ?? '';
       res.json({
         logo: this.brandLogo(),
         panelName: 'KingDactyl',
+        youtube: /^https:\/\/(?:www\.)?youtube\.com\/(?:@|channel\/)[a-zA-Z0-9_-]+\/?$/.test(youtube) ? youtube : null,
       });
     });
 

@@ -11,7 +11,7 @@ from ai_engine.storage import Storage
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["openai", "gemini", "ollama", "custom"])
+@pytest.mark.parametrize("provider", ["openai", "gemini", "ollama", "custom", "grok", "minimax", "openrouter"])
 async def test_discovery_and_stream(provider, monkeypatch):
     monkeypatch.setenv("KINGDACTYL_AI_CUSTOM_BASE", "https://provider.example/v1")
 
@@ -72,6 +72,13 @@ def test_storage_isolation_budgets_and_verified_knowledge():
     store.remember("one", "Paper Java", "Use a supported Java runtime", "https://docs.papermc.io/", "26.3")
     assert store.retrieve("two", "Paper Java") == []
     assert len(store.retrieve("one", "Paper Java")) == 1
+    store.set_knowledge_enabled("one", False)
+    assert store.retrieve("one", "Paper Java") == []
+    assert store.knowledge_enabled("two")
+    with pytest.raises(ValueError, match="knowledge_disabled"):
+        store.remember("one", "New", "Unwanted", "https://docs.papermc.io/", "26.3")
+    store.set_knowledge_enabled("one", True)
+    assert len(store.retrieve("one", "Paper Java")) == 1
     store.clear("one")
     assert store.export("one") == {"messages": [], "knowledge": []}
 
@@ -108,6 +115,11 @@ def test_stream_failure_does_not_persist_output(monkeypatch, tmp_path):
         yield ""
 
     monkeypatch.setattr(module, "stream", failed)
+
+    async def no_research(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(module, "research", no_research)
     client = TestClient(module.app)
     body = {
         "provider": "ollama",

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { FileManager } from '../files/manager.js';
 import YAML from 'yaml';
 import type { Config } from '../config.js';
 import type { Db } from '../db.js';
@@ -274,7 +275,7 @@ export class ConfigEditor {
     if (cleaned.includes('..')) {
       throw new ConfigValidationError('Invalid configuration path.');
     }
-    return path.join(this.config.serverDir, cleaned);
+    return new FileManager(this.config).resolve(cleaned);
   }
 
   private async createBackup(absolute: string): Promise<string> {
@@ -282,7 +283,11 @@ export class ConfigEditor {
     const name = `${path.basename(absolute)}.${stamp}.bak`;
     const backupPath = path.join(this.config.dataDir, 'config-backups', name);
     await fs.mkdir(path.dirname(backupPath), { recursive: true });
-    await fs.copyFile(absolute, backupPath).catch(() => undefined);
+    try { await fs.copyFile(absolute, backupPath); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') await fs.writeFile(backupPath,'',{flag:'wx'});
+      else throw error;
+    }
     return backupPath;
   }
 

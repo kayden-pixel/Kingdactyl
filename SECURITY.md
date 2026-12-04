@@ -5,3 +5,15 @@ Keep the backend on loopback or a private network behind authenticated HTTPS. Re
 Report suspected vulnerabilities privately through the community contact at https://discord.gg/uwDzfsysVs. Ask for a private channel before sharing details; never post tokens or exploitable private deployment details in a public issue.
 
 This recovered source snapshot has not completed an independent security review. Audit dependencies before exposing a deployment.
+
+## Intelligent management boundaries
+
+The optional Python service must bind only to loopback and require its private bearer token. Never proxy port 8092 publicly. Node is the permission authority; Python has no shell or direct Minecraft filesystem tools. Model output, logs, web content and Discord messages are untrusted evidence. Scope/prompt-injection checks are heuristic, not a replacement for authorization or isolation.
+
+AI provider and Discord credentials saved through Settings are encrypted server-side with AES-256-GCM. Protect the session secret, private data directories, environment and backups. Encryption does not protect against an administrator or process that controls the host. Conversation history is local, user-scoped storage and is not encrypted at rest by the application. See [AI privacy](docs/AI.md).
+
+Current WebSocket sessions and event permissions are rechecked; use `KINGDACTYL_PANEL_URL` with your exact HTTPS origin and forward WebSocket upgrades through the trusted proxy. Do not expose an alternate untrusted route to the backend or blindly enable proxy trust.
+
+Significant console errors generate private diagnostic records. Exported reports escape HTML and redact known secret patterns, but must still be reviewed before sharing. No report or Discord message is automatically sent to AI. AI requests are interactive, bounded, audited and use only the selected provider; paid background work and automatic provider fallback are disabled.
+
+Backups require Minecraft offline and hold a maintenance guard against startup. Restore validates checksums and archive paths/types, extracts to a staging directory, creates a recovery backup and retains the previous tree. Review free space first. Never treat a successful archive creation as proof of a complete off-host disaster recovery plan; separately back up the private panel database, environment and external plugin databases.

@@ -8,6 +8,9 @@ BASES = {
     "openai": "https://api.openai.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "ollama": "http://127.0.0.1:11434/v1",
+    "grok": "https://api.x.ai/v1",
+    "minimax": "https://api.minimax.io/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
 }
 
 
@@ -46,10 +49,20 @@ async def discover(provider: str, key: str, timeout: int = 30, transport=None) -
     async with httpx.AsyncClient(
         timeout=timeout, follow_redirects=False, trust_env=False, transport=transport
     ) as client:
-        response = await client.get(base_url(provider) + "/models", headers=headers(provider, key))
-        check_status(response.status_code)
+        async with client.stream("GET", base_url(provider) + "/models", headers=headers(provider, key)) as response:
+            if provider == "minimax" and response.status_code == 404:
+                raise ProviderError("model_discovery_unsupported_enter_model_manually")
+            check_status(response.status_code)
+            content = bytearray()
+            async for chunk in response.aiter_bytes():
+                content.extend(chunk)
+                if len(content) > 1_000_000:
+                    raise ProviderError("response_limit")
+        data = json.loads(content)
         return [
-            str(item["id"])[:200] for item in response.json().get("data", [])[:1000] if isinstance(item.get("id"), str)
+            str(item["id"])[:200]
+            for item in data.get("data", [])[:1000]
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
         ]
 
 

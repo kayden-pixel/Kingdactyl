@@ -49,7 +49,7 @@ The backend is TypeScript/Express/Socket.IO with SQLite. The frontend is React/V
 
 ## Minecraft and integration plugin
 
-Kingdactyl launches the selected JAR as a child process and captures its console. This basic management does not require a Minecraft plugin. Bukkit/Paper plugins require compatible server software; vanilla Minecraft cannot load them. The separately installed `KingDactylDiscord` plugin's Java source was not present in the recovered source ZIP, so its binary is not redistributed and automatic plugin installation is not claimed.
+Kingdactyl launches the selected JAR as a child process and captures its console. This basic management does not require a Minecraft plugin. Bukkit/Paper plugins require compatible server software; vanilla Minecraft cannot load them. The original `KingDactylDiscord` source could not be recovered. A new independent bridge is in `minecraft-plugin/`; its Java 25/Paper 26.3 build is verified locally, but live chat/linking still needs testing. See [Discord setup](docs/DISCORD.md).
 
 ## AI-assisted setup
 
@@ -59,4 +59,17 @@ Never share passwords, private keys, bot tokens, session secrets, player data or
 
 ## License
 
-Application licensing is pending verification of the original source ownership and notices. No new open-source license grant is made by this snapshot. Dependencies retain their respective licenses. Minecraft server binaries, private settings, databases, worlds and third-party plugin JARs are not included.
+Kingdactyl and the new integration plugin source are licensed under [GPL-3.0-only](LICENSE), following the project owner's explicit ownership and licensing confirmation on 2026-12-04. Dependencies retain their respective licenses; see [third-party notices](THIRD_PARTY_NOTICES.md). Minecraft server binaries, private settings, databases, worlds and third-party plugin JARs are not included.
+
+## Intelligent management feature branch
+
+The feature branch adds bounded console diagnostics and HTML reports, optional private Python AI, encrypted provider settings, a floating Control/Deep Research chat, a limited permission-checked tool set, local knowledge retrieval and an independent Discord bridge. This remains a review/development snapshot, not a fully verified release.
+
+- [AI installation and security](docs/AI.md)
+- [Provider support and eligibility](docs/AI-PROVIDERS.md)
+- [Knowledge and research](docs/KNOWLEDGE.md)
+- [Error reports](docs/ERRORS.md)
+- [Discord/plugin setup and protocol](docs/DISCORD.md)
+- [Actual verification and remaining work](docs/VERIFICATION.md)
+
+The AI engine is optional and disabled by default. No credentials are needed for basic panel installation. No VPS, production world, ModAI or production database was modified to develop this update.

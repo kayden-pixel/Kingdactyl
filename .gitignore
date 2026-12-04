@@ -31,3 +31,8 @@ __pycache__/
 python-test.txt
 build-update.txt
 audit-current.json
+.gradle/
+plugin-build.txt
+
+*-latest.txt
+typecheck-update.txt

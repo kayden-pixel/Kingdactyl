@@ -1,10 +1,16 @@
-# Verified status and limitations
+# Verified status and remaining limitations
 
-- Frontend and backend compile locally with Node.js 24 on Windows.
-- The source combines recovered current files with missing build support from an earlier preserved source archive.
-- Clean Linux installation, public reverse proxy behavior, real Minecraft startup and Discord integration have not been verified for this public snapshot.
-- No tested hardware minimum or universal VPS compatibility claim is made.
-- The custom Minecraft/Discord plugin source is missing; no compiled plugin is bundled.
-- The npm dependency audit reports advisories requiring review. Do not treat this snapshot as a hardened public hosting service.
-- No v1.0.0 release artifact, signed release or checksum-verified release bootstrapper has been published.
-- Application license selection remains pending. Dependency licenses remain applicable.
+- Windows/Node 24 frontend/backend builds and TypeScript checks pass. Backend and Python test results are recorded in [verification](VERIFICATION.md). Tests use disposable data and mocked provider/Discord responses, not production credentials.
+- The owner confirmed application ownership/licensing on 2026-12-04. Source is GPL-3.0-only; dependencies retain their licenses. The independent Java bridge compiles locally. The original custom Discord plugin source remains unrecovered; the old binary is not redistributed.
+- npm and Python dependency audits report no known findings after updates at this checkpoint. This is not an independent security certification or a guarantee against future advisories.
+- No real paid-provider inference, ChatGPT OAuth entitlement, external Minecraft connectivity, live bot/Paper bridge behavior, production reverse proxy or manually provisioned VM test is claimed. CI results are separate from local checks. No universal VPS or measured hardware minimum is claimed.
+- AI is optional, private and disabled by default. ChatGPT/Codex requires official client eligibility/registration and a restricted app-server environment; Anthropic/Antigravity adapters are not implemented. Provider adapters have protocol mocks, not account-specific live verification.
+- The AI tool set is limited to read status/logs/plugin names and approved start/stop/restart/offline-backup operations. AI-driven plugin/config/permissions/schedule/restore tooling and autonomous tool orchestration are unfinished. The existing manual panel remains authoritative.
+- Research covers local verified facts and Modrinth search; a GitHub search adapter is available in source. Comprehensive documentation ingestion and CurseForge/GitHub issues/releases/source retrieval are unfinished. Unknown compatibility or model entitlement is never assumed.
+- Discord local moderation works without AI. AI-assisted moderation, restricted console streaming and a moderator review UI are not implemented. Bridge queues are bounded in memory and do not guarantee durable delivery through crashes. Separate installation-owned bot credentials and live tests are required.
+- Console retention and diagnostic storage are bounded. Raw Minecraft logs are separately managed by Minecraft. Existing audit/task/player-event history retention is not redesigned in this change and requires operator disk monitoring/export policy.
+- Backup creation requires offline Minecraft and a separate backup directory. Restores verify SHA-256, reject links/special entries, stage extraction and retain the previous tree. Operational backups exclude cache, logs, crash-reports, libraries, versions and the process lock; they are not a complete private off-host VPS/database backup. Preserve plugin databases and panel state separately. Old directories retained by restore require explicit owner-reviewed cleanup. Mountpoint/root/symlink server directories and partial legacy archives need a separate restoration procedure.
+- Process locks fail closed after abnormal host/panel failure. Verify no JVM/panel owns the directory or port before manually recovering a stale lock. Panel shutdown still gracefully stops its managed Minecraft child; it does not adopt externally managed JVMs.
+- Diagnostic version/plugin attribution and secret redaction are best effort. Reports require inspection before public sharing. No error report or Discord message is uploaded to AI automatically.
+- The source installer refuses existing destinations and does not install OS packages, open firewalls, provision HTTPS or replace shared startup scripts. A verified-release downloader and new binary release remain unfinished. Source setup and optional AI lifecycle/rollback are documented.
+- No production VPS, world, ModAI service or production database was changed for this work.

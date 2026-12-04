@@ -70,6 +70,7 @@ export function AppShell() {
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [logo, setLogo] = useState<string | null>(null);
+  const [youtube, setYoutube] = useState<string | null>(null);
   const { user, logout } = useAuth();
   const location = useLocation();
 
@@ -79,7 +80,7 @@ export function AppShell() {
     void brandApi
       .info()
       .then((info) => {
-        if (!cancelled) setLogo(info.logo);
+        if (!cancelled) {setLogo(info.logo);setYoutube(info.youtube ?? null);}
       })
       .catch(() => undefined);
     return () => {
@@ -162,7 +163,10 @@ export function AppShell() {
           ))}
         </nav>
 
-        <div className="sidebar-footer"><a href="https://discord.gg/uwDzfsysVs" target="_blank" rel="noreferrer" aria-label="Community Discord">Discord ↗</a>
+        <div className="sidebar-footer"><div className="row gap-2">
+          <a href="https://discord.gg/uwDzfsysVs" target="_blank" rel="noreferrer" aria-label="Community Discord" title="Community Discord"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M6 5h12l3 13-5 2-2-3h-4l-2 3-5-2z"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/></svg></a>
+          {youtube && <a href={youtube} target="_blank" rel="noreferrer" aria-label="Creator YouTube" title="Creator YouTube"><svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4"/><path d="m10 9 6 3-6 3z"/></svg></a>}
+        </div>
           <div className="sidebar-user">
             <span className="avatar" aria-hidden="true">
               {(user?.username ?? '?').slice(0, 2)}

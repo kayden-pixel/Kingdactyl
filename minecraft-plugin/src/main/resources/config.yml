@@ -1,0 +1,5 @@
+# Use HTTPS for a remote panel. HTTP is accepted only for 127.0.0.1 or localhost.
+panel-url: http://127.0.0.1:8080
+# Generate a random token of at least 32 characters and configure the same value
+# as KINGDACTYL_BRIDGE_TOKEN in the panel's private environment.
+bridge-token: ''

@@ -9,7 +9,19 @@ class Storage:
         CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, user TEXT, conversation TEXT, role TEXT, text TEXT, at REAL);
         CREATE TABLE IF NOT EXISTS knowledge (id INTEGER PRIMARY KEY, user TEXT, title TEXT, text TEXT, url TEXT, version TEXT, at REAL, verified INTEGER);
         CREATE TABLE IF NOT EXISTS budgets (user TEXT, day INTEGER, used INTEGER, PRIMARY KEY(user,day));
+        CREATE TABLE IF NOT EXISTS preferences (user TEXT PRIMARY KEY, knowledge_enabled INTEGER NOT NULL);
         """)
+
+    def knowledge_enabled(self, user: str) -> bool:
+        row = self.db.execute("SELECT knowledge_enabled FROM preferences WHERE user=?", (user,)).fetchone()
+        return row is None or bool(row[0])
+
+    def set_knowledge_enabled(self, user: str, enabled: bool) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO preferences VALUES(?,?) ON CONFLICT(user) DO UPDATE SET knowledge_enabled=excluded.knowledge_enabled",
+                (user, int(enabled)),
+            )
 
     def reserve(self, user: str, amount: int, limit: int) -> None:
         day = int(time.time() // 86400)
@@ -54,6 +66,8 @@ class Storage:
             self.db.execute("DELETE FROM knowledge WHERE user=?", (user,))
 
     def remember(self, user: str, title: str, text: str, url: str, version: str) -> None:
+        if not self.knowledge_enabled(user):
+            raise ValueError("knowledge_disabled")
         with self.db:
             self.db.execute(
                 "INSERT INTO knowledge(user,title,text,url,version,at,verified) VALUES(?,?,?,?,?,?,1)",
@@ -65,6 +79,8 @@ class Storage:
             )
 
     def retrieve(self, user: str, text: str) -> list[dict]:
+        if not self.knowledge_enabled(user):
+            return []
         words = [w for w in text.lower().split() if len(w) > 3][:20]
         rows = self.db.execute(
             "SELECT title,text,url,version,at FROM knowledge WHERE user=? AND verified=1 ORDER BY id DESC LIMIT 100",

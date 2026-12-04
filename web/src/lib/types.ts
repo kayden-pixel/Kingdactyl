@@ -219,6 +219,7 @@ export interface InventoryResponse {
 }
 
 export interface BrandResponse {
+  youtube?: string | null;
   logo: string | null;
   panelName: string;
 }

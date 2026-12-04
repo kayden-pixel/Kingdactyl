@@ -254,7 +254,7 @@ function migrateUserRoles(db: Db, file: string): void {
 
   // The table is rebuilt, so the current file is copied first. The copy is
   // taken with the write-ahead log, so it holds every record.
-  backupDatabaseFile(file);
+  backupDatabaseFile(db, file);
 
   const quoted = ALLOWED_ROLES.map((role) => `'${role}'`).join(',');
   db.exec('PRAGMA foreign_keys = OFF');
@@ -313,23 +313,15 @@ function allowedRolesIn(sql: string): string[] | null {
     .filter((entry) => entry.length > 0);
 }
 
-/**
- * Copies the database file, with its write-ahead log, next to itself.
- *
- * The copy is a plain file copy of both the database and the log, so it can
- * be restored exactly as it was.
+/** Take an atomic SQLite snapshot before a destructive schema migration.
+ * Failure aborts startup rather than silently proceeding without recovery data.
  */
-function backupDatabaseFile(file: string): void {
-  try {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const target = `${file}.${stamp}.bak`;
-    fs.copyFileSync(file, target);
-    for (const suffix of ['-wal', '-shm']) {
-      if (fs.existsSync(`${file}${suffix}`)) fs.copyFileSync(`${file}${suffix}`, `${target}${suffix}`);
-    }
-  } catch {
-    // A backup that cannot be taken must not stop the panel from starting.
-  }
+function backupDatabaseFile(db: Db, file: string): void {
+  if (file === ':memory:') return; // Ephemeral databases have no persistent state to preserve.
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const target = `${file}.${stamp}.${randomUUID()}.bak`;
+  db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
+  fs.chmodSync(target, 0o600);
 }
 
 /** Runs a function inside a transaction, rolling back on failure. */
