@@ -24,13 +24,17 @@ async def test_discovery_and_stream(provider, monkeypatch):
             200,
             text="data: "
             + json.dumps({"choices": [{"delta": {"content": "Minecraft advice"}}]})
-            + "\n\ndata: [DONE]\n\n",
+            + '\n\ndata: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14,"secret":"must not escape"}}\n\ndata: [DONE]\n\n',
         )
 
     transport = httpx.MockTransport(handler)
     assert await providers.discover(provider, "test-key", transport=transport) == ["allowed-model"]
-    chunks = [v async for v in providers.stream(provider, "test-key", "allowed-model", [], 128, 30, transport)]
+    usage = {}
+    chunks = [
+        v async for v in providers.stream(provider, "test-key", "allowed-model", [], 128, 30, transport, usage.update)
+    ]
     assert chunks == ["Minecraft advice"]
+    assert usage == {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
 
 
 @pytest.mark.asyncio
@@ -134,3 +138,105 @@ def test_stream_failure_does_not_persist_output(monkeypatch, tmp_path):
     assert "quota_exhausted" in response.text
     assert module.store.history("one", "test") == []
     assert "one" not in module.busy
+
+
+def test_authenticated_stream_redacts_split_secrets_and_reports_available_usage(monkeypatch, tmp_path):
+    monkeypatch.setenv("KINGDACTYL_AI_INTERNAL_TOKEN", "x" * 48)
+    monkeypatch.setenv("KINGDACTYL_AI_DISABLED", "0")
+    module.store = Storage(str(tmp_path / "stream.sqlite"))
+    secret = "local-test-provider-credential"
+
+    async def generated(provider, key, model, messages, *args, **kwargs):
+        assert secret not in json.dumps(messages)
+        kwargs["on_usage"]({"prompt_tokens": 30, "completion_tokens": 8, "total_tokens": 38})
+        yield "Minecraft advice\n"
+        yield secret[:10]
+        yield secret[10:] + "\n"
+
+    monkeypatch.setattr(module, "stream", generated)
+    client = TestClient(module.app)
+    response = client.post(
+        "/chat",
+        headers={"Authorization": "Bearer " + "x" * 48},
+        json={
+            "provider": "openai",
+            "key": secret,
+            "model": "test",
+            "user": "one",
+            "conversation": "stream",
+            "mode": "Control",
+            "message": "Minecraft diagnostic " + secret,
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert secret not in response.text
+    assert "[REDACTED]" in response.text
+    assert "total_tokens" in response.text
+    assert secret not in json.dumps(module.store.history("one", "stream"))
+    assert "one" not in module.busy
+
+
+@pytest.mark.asyncio
+async def test_disconnect_before_stream_iteration_releases_only_its_own_request():
+    from starlette.requests import ClientDisconnect
+
+    lease = object()
+    module.busy["disconnected"] = lease
+
+    async def content():
+        yield "unused"
+
+    async def disconnected_send(message):
+        raise OSError("disconnected before body")
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    response = module.ScopedStreamingResponse(content(), "disconnected", lease)
+    with pytest.raises(ClientDisconnect):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, disconnected_send)
+    assert "disconnected" not in module.busy
+    replacement = object()
+    module.busy["disconnected"] = replacement
+    module.release("disconnected", lease)
+    assert module.busy["disconnected"] is replacement
+    module.release("disconnected", replacement)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action,arguments,allowed",
+    [("restart", "{}", True), ("shell", "{}", False), ("restart", '{"command":"op attacker"}', False)],
+)
+async def test_model_action_proposals_are_allowlisted_and_never_executed(action, arguments, allowed):
+    proposals = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        assert {t["function"]["name"] for t in body["tools"]} == providers.ACTIONS
+        events = [
+            {
+                "choices": [
+                    {"delta": {"tool_calls": [{"index": 0, "function": {"name": action, "arguments": arguments[:1]}}]}}
+                ]
+            },
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": arguments[1:]}}]}}]},
+        ]
+        return httpx.Response(200, text="".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n")
+
+    async def run():
+        return [
+            part
+            async for part in providers.stream(
+                "openai", "test", "test", [], 128, 30, httpx.MockTransport(handler), on_proposal=proposals.append
+            )
+        ]
+
+    if allowed:
+        assert await run() == []
+        assert proposals == [{"action": "restart", "executed": False}]
+    else:
+        with pytest.raises(providers.ProviderError, match="tool_not_allowlisted"):
+            await run()
+        assert proposals == []

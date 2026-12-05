@@ -12,7 +12,7 @@ Official references and configured destinations:
 - [OpenRouter API](https://openrouter.ai/docs/api_reference/overview): `https://openrouter.ai/api/v1`.
 - Custom: set `KINGDACTYL_AI_CUSTOM_BASE` on the server to a trusted HTTPS OpenAI-compatible base. The browser/model cannot choose URLs. Redirects and environment proxy inheritance are disabled. This explicit owner trust destination can reach the network available to the AI service; use OS-level egress restrictions where stronger isolation is required.
 
-Models come from the selected provider's catalog where available. An owner can enter a model identifier; the provider must authorize the actual request. There are no hardcoded guaranteed model lists. A provider may reject an unsupported `max_tokens`, model or compatibility option; such errors stop the request and need an adapter update. Usage is currently displayed as a conservative reservation rather than actual provider token counts.
+Models come from the selected provider's catalog where available. An owner can enter a model identifier; the provider must authorize the actual request. There are no hardcoded guaranteed model lists. A provider may reject an unsupported `max_tokens`, model or compatibility option; such errors stop the request and need an adapter update. Provider-reported token counts are displayed when present; otherwise the UI reports the conservative reservation. OpenAI Control supports one allowlisted function-call action proposal with user approval; other adapters do not yet support model-generated action proposals. Models that reject function calling fail cleanly; no paid fallback is selected.
 
 ## Unavailable integrations
 

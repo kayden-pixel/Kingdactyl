@@ -36,3 +36,4 @@ plugin-build.txt
 
 *-latest.txt
 typecheck-update.txt
+*.private.py

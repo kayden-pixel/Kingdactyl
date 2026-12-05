@@ -19,7 +19,30 @@ app = FastAPI(
     docs_url=None, redoc_url=None, openapi_url=None, telemetry={"tracing": False, "metrics": False, "logging": False}
 )
 store: Storage | None = None
-busy: set[str] = set()
+busy: dict[str, object] = {}
+
+
+def release(user: str, lease: object) -> None:
+    if busy.get(user) is lease:
+        busy.pop(user, None)
+
+
+class ScopedStreamingResponse(StreamingResponse):
+    def __init__(self, content, user: str, lease: object, **kwargs):
+        super().__init__(content, **kwargs)
+        self.user = user
+        self.lease = lease
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                close = getattr(self.body_iterator, "aclose", None)
+                if close:
+                    await close()
+            finally:
+                release(self.user, self.lease)
 
 
 def database() -> Storage:
@@ -53,10 +76,11 @@ class Chat(Provider):
     budget: int = Field(default=1024, ge=64, le=4096)
     daily_limit: int = Field(default=20000, ge=1024, le=100000)
     context: list[str] = Field(default_factory=list, max_length=3)
+    allowed_actions: list[Literal["start", "stop", "restart", "backup"]] = Field(default_factory=list, max_length=4)
 
 
 @app.get("/health", dependencies=[Depends(auth)])
-def health():
+async def health():
     return {"status": "ok", "providers": ["openai", "gemini", "ollama", "custom", "grok", "minimax", "openrouter"]}
 
 
@@ -71,17 +95,17 @@ async def models(body: Provider):
 
 
 @app.get("/history/{user}/{conversation}", dependencies=[Depends(auth)])
-def history(user: str, conversation: str):
+async def history(user: str, conversation: str):
     return {"messages": database().history(user, conversation)}
 
 
 @app.get("/knowledge/{user}", dependencies=[Depends(auth)])
-def export(user: str):
+async def export(user: str):
     return database().export(user)
 
 
 @app.delete("/knowledge/{user}", dependencies=[Depends(auth)])
-def clear(user: str):
+async def clear(user: str):
     database().clear(user)
     return {"ok": True}
 
@@ -92,12 +116,12 @@ class Preferences(BaseModel):
 
 
 @app.get("/preferences/{user}", dependencies=[Depends(auth)])
-def preferences(user: str):
+async def preferences(user: str):
     return {"knowledge_enabled": database().knowledge_enabled(user)}
 
 
 @app.put("/preferences/{user}", dependencies=[Depends(auth)])
-def set_preferences(user: str, body: Preferences):
+async def set_preferences(user: str, body: Preferences):
     database().set_knowledge_enabled(user, body.knowledge_enabled)
     return {"ok": True, "knowledge_enabled": body.knowledge_enabled}
 
@@ -113,7 +137,7 @@ class Knowledge(BaseModel):
 
 
 @app.post("/knowledge", dependencies=[Depends(auth)])
-def remember(body: Knowledge):
+async def remember(body: Knowledge):
     try:
         database().remember(body.user, body.title, redact(body.text), body.url, body.version)
     except ValueError as error:
@@ -126,11 +150,12 @@ async def chat(body: Chat):
     if os.environ.get("KINGDACTYL_AI_DISABLED", "1") != "0":
         raise HTTPException(503, "ai_disabled")
     acquired = False
+    lease = object()
     try:
         validate_scope(body.message)
         if body.user in busy:
             raise ValueError("request_already_running")
-        busy.add(body.user)
+        busy[body.user] = lease
         acquired = True
         db = database()
         prior = db.history(body.user, body.conversation)
@@ -161,20 +186,24 @@ async def chat(body: Chat):
             + prior
             + [{"role": "user", "content": redact(body.message)}]
         )
+        if body.key:
+            messages = [{**m, "content": m["content"].replace(body.key, "[REDACTED]")} for m in messages]
         # Conservative byte reservation, not a billing estimate. Failed requests remain reserved.
         db.reserve(body.user, sum(len(m["content"].encode()) for m in messages) + body.budget, body.daily_limit)
     except ValueError as error:
         if acquired:
-            busy.discard(body.user)
+            release(body.user, lease)
         raise HTTPException(400, str(error)) from None
     except BaseException:
         if acquired:
-            busy.discard(body.user)
+            release(body.user, lease)
         raise
 
     async def events():
         output = ""
         pending = ""
+        usage = {}
+        proposals = []
 
         def event(kind, value):
             return "data: " + json.dumps({"type": kind, "value": value}) + "\n\n"
@@ -182,7 +211,17 @@ async def chat(body: Chat):
         try:
             yield event("sources", [{k: v for k, v in s.items() if k != "text"} for s in sources])
             async with asyncio.timeout(body.timeout):
-                async for chunk in stream(body.provider, body.key, body.model, messages, body.budget, body.timeout):
+                async for chunk in stream(
+                    body.provider,
+                    body.key,
+                    body.model,
+                    messages,
+                    body.budget,
+                    body.timeout,
+                    on_usage=usage.update,
+                    on_proposal=proposals.append if body.mode == "Control" and body.allowed_actions else None,
+                    action_names=body.allowed_actions,
+                ):
                     output += chunk
                     pending += chunk
                     if len(output) > 16000:
@@ -199,9 +238,15 @@ async def chat(body: Chat):
                 output = output.replace(body.key, "[REDACTED]")
             if pending:
                 yield event("text", redact(pending).replace(body.key, "[REDACTED]") if body.key else redact(pending))
-            db.append(body.user, body.conversation, "user", redact(body.message))
+            for proposal in proposals[:1]:
+                yield event("proposal", proposal)
+                summary = f"\nSuggested Minecraft action: {proposal['action']}. Nothing has been executed; review and confirm in the panel."
+                output += summary
+                yield event("text", summary)
+            safe_message = redact(body.message).replace(body.key, "[REDACTED]") if body.key else redact(body.message)
+            db.append(body.user, body.conversation, "user", safe_message)
             db.append(body.user, body.conversation, "assistant", output)
-            yield event("done", {"usage": "not reported; conservative budget reserved"})
+            yield event("done", {"usage": json.dumps(usage) if usage else "not reported; conservative budget reserved"})
         except ProviderError as error:
             yield event("error", error.code)
         except (httpx.HTTPError, TimeoutError):
@@ -209,6 +254,8 @@ async def chat(body: Chat):
         except Exception:
             yield event("error", "request_failed")
         finally:
-            busy.discard(body.user)
+            release(body.user, lease)
 
-    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+    return ScopedStreamingResponse(
+        events(), body.user, lease, media_type="text/event-stream", headers={"Cache-Control": "no-store"}
+    )

@@ -22,7 +22,7 @@ Requires Java 25 and Gradle 9.4.1. The current compile target is Paper API `26.3
 gradle -p minecraft-plugin build --no-daemon
 ```
 
-The local output is `minecraft-plugin/build/libs/KingdactylBridge-0.1.0.jar`. Source compilation passed locally. No release artifact is published while live Paper/Discord and clean-install verification remain outstanding. After those gates, copy an approved JAR into your test server's plugins folder, start that test server, configure `plugins/KingdactylBridge/config.yml`, and restart it in an approved maintenance window. Do not replace an existing production integration blindly.
+The local output is `minecraft-plugin/build/libs/KingdactylBridge-0.1.0.jar`. Source compilation and real loopback HTTP transport checks passed locally; incoming response bodies are capped while receiving them. No release artifact is published while live Paper/Discord and clean-install verification remain outstanding. After those gates, copy an approved JAR into your test server's plugins folder, start that test server, configure `plugins/KingdactylBridge/config.yml`, and restart it in an approved maintenance window. Do not replace an existing production integration blindly.
 
 Supported source features: bidirectional chat, player join/leave and server start/stop events, connection status, retry/reconnect, duplicate/loop protection and linking. Console streaming, multiple independently mapped channels and AI moderation are not implemented. The new source has not been tested against a live Discord bot or running Paper server.
 

@@ -218,9 +218,10 @@ export const plugins = {
       method: 'POST',
       body: JSON.stringify({ source, projectId, versionId, projectSlug }),
     }),
-  upload: (file: File) => {
+  upload: (file: File, overwrite = false) => {
     const form = new FormData();
     form.append('file', file);
+    form.append('overwrite',String(overwrite));
     return request<unknown>('/plugins/upload', { method: 'POST', body: form });
   },
   enable: (fileName: string) =>

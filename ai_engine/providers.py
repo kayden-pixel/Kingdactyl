@@ -12,6 +12,7 @@ BASES = {
     "minimax": "https://api.minimax.io/v1",
     "openrouter": "https://openrouter.ai/api/v1",
 }
+ACTIONS = {"start", "stop", "restart", "backup"}
 
 
 class ProviderError(Exception):
@@ -66,7 +67,23 @@ async def discover(provider: str, key: str, timeout: int = 30, transport=None) -
         ]
 
 
-async def stream(provider: str, key: str, model: str, messages: list[dict], budget: int, timeout: int, transport=None):
+async def stream(
+    provider: str,
+    key: str,
+    model: str,
+    messages: list[dict],
+    budget: int,
+    timeout: int,
+    transport=None,
+    on_usage=None,
+    on_proposal=None,
+    action_names=None,
+):
+    allowed_actions = ACTIONS if action_names is None else set(action_names)
+    if not allowed_actions <= ACTIONS:
+        raise ProviderError("tool_not_allowlisted")
+    actions_enabled = on_proposal is not None and provider == "openai" and bool(allowed_actions)
+    tool = None
     async with httpx.AsyncClient(
         timeout=timeout, follow_redirects=False, trust_env=False, transport=transport
     ) as client:
@@ -79,6 +96,25 @@ async def stream(provider: str, key: str, model: str, messages: list[dict], budg
                 "messages": messages,
                 "stream": True,
                 "max_tokens": budget,
+                **({"stream_options": {"include_usage": True}} if provider == "openai" else {}),
+                **(
+                    {
+                        "tools": [
+                            {
+                                "type": "function",
+                                "function": {
+                                    "name": action,
+                                    "description": f"Propose Minecraft {action}; no action runs until the panel user reviews and confirms.",
+                                    "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+                                },
+                            }
+                            for action in sorted(allowed_actions)
+                        ],
+                        "tool_choice": "auto",
+                    }
+                    if actions_enabled
+                    else {}
+                ),
             },
         ) as response:
             check_status(response.status_code)
@@ -96,9 +132,40 @@ async def stream(provider: str, key: str, model: str, messages: list[dict], budg
                     value = json.loads(data)
                     if value.get("error"):
                         raise ProviderError("provider_error")
+                    if on_usage and isinstance(value.get("usage"), dict):
+                        usage = {
+                            k: v
+                            for k, v in value["usage"].items()
+                            if k in {"prompt_tokens", "completion_tokens", "total_tokens"}
+                            and type(v) is int
+                            and 0 <= v <= 1_000_000_000
+                        }
+                        if usage:
+                            on_usage(usage)
                     for choice in value.get("choices", []):
+                        for call in choice.get("delta", {}).get("tool_calls", []):
+                            if not actions_enabled or call.get("index") != 0:
+                                raise ProviderError("tool_proposals_not_supported_or_limit_reached")
+                            if tool is None:
+                                tool = {"name": "", "arguments": ""}
+                            function = call.get("function", {})
+                            for field in ("name", "arguments"):
+                                part = function.get(field, "")
+                                if not isinstance(part, str):
+                                    raise ProviderError("invalid_tool_proposal")
+                                tool[field] += part
+                                if len(tool[field]) > 4096:
+                                    raise ProviderError("tool_proposal_limit")
                         content = choice.get("delta", {}).get("content")
                         if isinstance(content, str):
                             yield content
                 except json.JSONDecodeError:
                     raise ProviderError("invalid_stream") from None
+            if tool is not None:
+                try:
+                    arguments = json.loads(tool["arguments"])
+                except json.JSONDecodeError:
+                    raise ProviderError("invalid_tool_proposal") from None
+                if tool["name"] not in allowed_actions or arguments != {}:
+                    raise ProviderError("tool_not_allowlisted")
+                on_proposal({"action": tool["name"], "executed": False})

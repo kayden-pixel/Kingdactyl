@@ -250,7 +250,7 @@ export class FileManager {
     return { buffer, name: path.basename(absolute), size: stats.size };
   }
 
-  async saveUpload(relative: string, buffer: Buffer, overwrite = false): Promise<string> {
+  async saveUpload(relative: string, buffer: Buffer, overwrite = false, onBackup?: (backupPath:string)=>void): Promise<string> {
     const absolute = this.resolve(relative);
     if (path.basename(absolute).includes('/')) {
       throw new FileAccessError('Invalid file name.', 400);
@@ -258,7 +258,7 @@ export class FileManager {
     const existing = await fs.lstat(absolute).catch(() => null);
     if (existing && !overwrite) throw new FileAccessError('File already exists. Confirm replacement.', 409);
     if (existing && !existing.isFile()) throw new FileAccessError('Only regular files may be replaced.', 409);
-    if (existing) await this.createBackup(absolute);
+    if (existing) {const backup=await this.createBackup(absolute);onBackup?.(backup);}
     await fs.mkdir(path.dirname(absolute), { recursive: true });
     this.resolve(relative);
     await this.atomicWrite(absolute, buffer, overwrite);

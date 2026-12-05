@@ -77,6 +77,38 @@ test('sockets enforce command permission, origin and session revocation; AI tool
   const delay = () => new Promise((r) => setTimeout(r, 120));
   try {
     const viewer = await connect(ceo);
+    assert.equal(
+      (
+        await fetch(base + '/api/ai/tools/status', {
+          method: 'POST',
+          headers: {
+            Cookie: owner,
+            Origin: 'https://evil.example',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ mode: 'Control' }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(base + '/api/ai/tools/status', {
+          method: 'POST',
+          headers: { Cookie: owner, Origin: base, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'Control' }),
+        })
+      ).status,
+      200,
+    );
+    fs.mkdirSync(path.join(config.dataDir, 'brand'), { recursive: true });
+    fs.writeFileSync(
+      path.join(config.dataDir, 'brand', 'logo.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    );
+    const logo = await fetch(base + '/api/brand/logo/logo.svg');
+    assert.equal(logo.status, 200);
+    assert.match(logo.headers.get('content-security-policy') ?? '', /sandbox/);
     viewer.emit('console:command', { command: 'op attacker' });
     await delay();
     assert.equal(called, 0);

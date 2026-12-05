@@ -7,6 +7,7 @@ import { CurseForgeClient } from '../plugins/curseforge.js';
 import { ModrinthClient } from '../plugins/modrinth.js';
 import { PluginManager, compareVersions } from '../plugins/manager.js';
 import { compareGameVersions } from '../plugins/versions.js';
+import { FileManager } from '../files/manager.js';
 
 /**
  * Plugin update checking and automatic updates.
@@ -160,7 +161,7 @@ export class PluginUpdater {
         blockedReason: newer
           ? null
           : compatible.length === 0
-            ? 'No published version supports this server\'s Minecraft version and a Bukkit-family loader.'
+            ? "No published version supports this server's Minecraft version and a Bukkit-family loader."
             : null,
       });
     }
@@ -187,7 +188,9 @@ export class PluginUpdater {
     if (exact) return exact;
 
     const base = baseFileName(wanted);
-    const byBase = relevant.filter((entry) => baseFileName(entry.fileName.replace(/^\./, '')) === base);
+    const byBase = relevant.filter(
+      (entry) => baseFileName(entry.fileName.replace(/^\./, '')) === base,
+    );
     return byBase.at(-1);
   }
 
@@ -287,7 +290,8 @@ export class PluginUpdater {
   private compatibleWith(versions: PluginVersion[]): PluginVersion[] {
     const serverVersion = this.observedGameVersion;
     const byLoader = versions.filter((version) => this.plugins.isCompatible(version));
-    if (!serverVersion) return byLoader.sort((a, b) => compareVersions(b.versionNumber, a.versionNumber));
+    if (!serverVersion)
+      return byLoader.sort((a, b) => compareVersions(b.versionNumber, a.versionNumber));
     return byLoader
       .filter((version) => version.gameVersions.includes(serverVersion))
       .sort((a, b) => compareVersions(b.versionNumber, a.versionNumber));
@@ -338,23 +342,38 @@ export class PluginUpdater {
       );
     }
 
-    const backupPath = await this.backupJar(plugin.fileName, plugin.version, source, options.actor, options.reason);
+    const backupPath = await this.backupJar(
+      plugin.fileName,
+      plugin.version,
+      source,
+      options.actor,
+      options.reason,
+    );
 
     const download =
       source === 'curseforge'
         ? await this.curseforge.download(Number(version.id))
         : await this.modrinth.download(version);
 
-    const destination = path.join(this.config.serverDir, 'plugins', download.fileName);
-    await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.writeFile(destination, download.buffer);
+    if (download.fileName !== path.basename(download.fileName) || /[\\:\0]/.test(download.fileName))
+      throw new Error('Invalid provider artifact file name.');
+    const newName = plugin.fileName.startsWith('.')
+      ? '.' + download.fileName.replace(/^\./, '')
+      : download.fileName;
+    const files = new FileManager(this.config);
+    const destination = files.resolve('plugins/' + newName);
+    if (newName !== plugin.fileName && (await fs.lstat(destination).catch(() => null)))
+      throw new Error(
+        'Update destination already exists. Review the installed JARs before replacing it.',
+      );
+    await files.saveUpload('plugins/' + newName, download.buffer, true);
 
     // The old jar is removed so two versions of the same plugin cannot both
     // be loaded after the restart.
-    await this.removeOtherCopies(plugin.fileName, download.fileName);
+    await this.removeOtherCopies(plugin.fileName, newName, options.actor);
 
     this.plugins.recordInstallation(
-      download.fileName,
+      newName,
       projectSlug,
       source,
       version.versionNumber,
@@ -365,7 +384,7 @@ export class PluginUpdater {
     );
 
     return {
-      fileName: download.fileName,
+      fileName: newName,
       fromVersion: plugin.version,
       toVersion: version.versionNumber,
       backupPath,
@@ -387,7 +406,9 @@ export class PluginUpdater {
     reason?: string,
   ): Promise<string> {
     const safeName = path.basename(fileName);
-    const source2 = path.join(this.config.serverDir, 'plugins', safeName);
+    if (fileName !== safeName || /[\\:\0]/.test(fileName))
+      throw new Error('Invalid plugin file name.');
+    const source2 = new FileManager(this.config).resolve('plugins/' + safeName);
     const backupDir = path.join(this.config.dataDir, 'plugin-backups');
     await fs.mkdir(backupDir, { recursive: true });
 
@@ -406,19 +427,29 @@ export class PluginUpdater {
   }
 
   /** Removes other copies of the same plugin, so only one is loaded. */
-  private async removeOtherCopies(currentName: string, newName: string): Promise<void> {
-    const dir = path.join(this.config.serverDir, 'plugins');
-    const entries = await fs.readdir(dir).catch(() => [] as string[]);
-    for (const entry of entries) {
-      if (!entry.toLowerCase().endsWith('.jar')) continue;
-      const normalised = entry.replace(/^\./, '');
-      if (normalised === newName) continue;
-      // The same plugin in a different version is removed; a different
-      // plugin that merely shares a name prefix is left alone.
-      const base = normalised.replace(/-\d[\w.\-+]*\.jar$/i, '.jar').toLowerCase();
-      const currentBase = currentName.replace(/^\./, '').replace(/-\d[\w.\-+]*\.jar$/i, '.jar').toLowerCase();
-      if (base !== currentBase) continue;
-      await fs.rm(path.join(dir, entry), { force: true });
+  private async removeOtherCopies(
+    currentName: string,
+    newName: string,
+    actor: string,
+  ): Promise<void> {
+    const files = new FileManager(this.config);
+    if (currentName !== newName) {
+      await files.remove('plugins/' + currentName);
+      return;
+    }
+    const installed = await this.plugins.listInstalled(),
+      target = installed.find((p) => p.fileName === newName);
+    if (!target?.name) return;
+    for (const plugin of installed) {
+      if (plugin.fileName === newName || plugin.name !== target.name) continue;
+      await this.backupJar(
+        plugin.fileName,
+        plugin.version,
+        null,
+        actor,
+        'before rollback duplicate cleanup',
+      );
+      await files.remove('plugins/' + plugin.fileName);
     }
   }
 
@@ -457,23 +488,46 @@ export class PluginUpdater {
    *
    * The current jar is backed up first, so a rollback can itself be undone.
    */
-  async rollback(options: { backupId: number; actor: string }): Promise<{ fileName: string; version: string | null }> {
+  async rollback(options: {
+    backupId: number;
+    actor: string;
+  }): Promise<{ fileName: string; version: string | null }> {
     const row = this.db
-      .prepare('SELECT id, file_name, backup_path, version, source FROM plugin_backups WHERE id = ?')
+      .prepare(
+        'SELECT id, file_name, backup_path, version, source FROM plugin_backups WHERE id = ?',
+      )
       .get(options.backupId) as
-      | { id: number; file_name: string; backup_path: string; version: string | null; source: string | null }
+      | {
+          id: number;
+          file_name: string;
+          backup_path: string;
+          version: string | null;
+          source: string | null;
+        }
       | undefined;
 
     if (!row) throw new Error('That backup does not exist.');
 
-    const target = path.join(this.config.serverDir, 'plugins', path.basename(row.file_name));
+    if (row.file_name !== path.basename(row.file_name) || /[\\:\0]/.test(row.file_name))
+      throw new Error('Invalid backup file name.');
+    const files = new FileManager(this.config);
+    const target = files.resolve('plugins/' + row.file_name);
+    const source = await fs.realpath(row.backup_path);
+    let allowed = false;
+    for (const directory of ['plugin-backups', 'config-backups']) {
+      const root = await fs.realpath(path.join(this.config.dataDir, directory)).catch(() => null);
+      if (!root) continue;
+      const relative = path.relative(root, source);
+      if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) allowed = true;
+    }
+    if (!allowed) throw new Error('Backup path is outside the private plugin backup directories.');
     const current = await fs.stat(target).catch(() => null);
     if (current) {
       await this.backupJar(row.file_name, null, null, options.actor, 'before rollback');
     }
 
-    await fs.copyFile(row.backup_path, target);
-    await this.removeOtherCopies(path.basename(row.file_name), path.basename(row.file_name));
+    await files.saveUpload('plugins/' + row.file_name, await fs.readFile(source), true);
+    await this.removeOtherCopies(row.file_name, row.file_name, options.actor);
 
     return { fileName: path.basename(row.file_name), version: row.version };
   }
@@ -486,7 +540,10 @@ export class PluginUpdater {
  * same base name, so a plugin stays recognisable after it was updated.
  */
 function baseFileName(fileName: string): string {
-  return fileName.replace(/^\./, '').replace(/-\d[\w.\-+]*\.jar$/i, '.jar').toLowerCase();
+  return fileName
+    .replace(/^\./, '')
+    .replace(/-\d[\w.\-+]*\.jar$/i, '.jar')
+    .toLowerCase();
 }
 
 /** A name that can be compared regardless of spacing, dashes and case. */

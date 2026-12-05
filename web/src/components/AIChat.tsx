@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
+import type { Permission } from '@contract';
+const toolPermissions: Record<string, Permission> = {
+  status: 'server:view',
+  logs: 'server:console',
+  plugins: 'plugins:view',
+  start: 'server:control',
+  stop: 'server:control',
+  restart: 'server:control',
+  backup: 'backups:create',
+};
 type Message = { role: string; content: string };
 export function AIChat() {
+  const { can } = useAuth();
+  const [proposal, setProposal] = useState<string | null>(null);
   const [includeContext, setIncludeContext] = useState(false);
   const [open, setOpen] = useState(false),
     [mode, setMode] = useState<'Control' | 'Deep Research'>('Control'),
@@ -36,8 +49,8 @@ export function AIChat() {
         .then((d) => {
           setOnline(d.online && d.configured);
           setProfiles(d.profiles ?? []);
-          setProvider((p) => p || (d.profiles?.[0]?.provider ?? ''));
-          setModel((m) => m || (d.profiles?.[0]?.model ?? ''));
+          setProvider((p) => p || d.defaultProvider || (d.profiles?.[0]?.provider ?? ''));
+          setModel((m) => m || d.defaultModel || (d.profiles?.[0]?.model ?? ''));
         })
         .catch(() => setOnline(false));
     void check();
@@ -55,6 +68,7 @@ export function AIChat() {
     setBusy(true);
     setUsage('');
     setSources([]);
+    setProposal(null);
     setMessages((m) => [...m, { role: 'user', content: text }, { role: 'assistant', content: '' }]);
     const abort = new AbortController();
     cancel.current = abort;
@@ -99,6 +113,12 @@ export function AIChat() {
           if (event.type === 'error') setError(String(event.value));
           if (event.type === 'sources') setSources(event.value);
           if (event.type === 'done') setUsage(String(event.value.usage));
+          if (
+            event.type === 'proposal' &&
+            ['start', 'stop', 'restart', 'backup'].includes(event.value?.action) &&
+            event.value?.executed === false
+          )
+            setProposal(event.value.action);
         }
       }
     } catch (e) {
@@ -134,6 +154,7 @@ export function AIChat() {
         if (!r.ok) throw Error(data.error);
       }
       setResult(JSON.stringify(data, null, 2));
+      setProposal(null);
     } catch (e) {
       setResult(String(e));
     }
@@ -158,7 +179,7 @@ export function AIChat() {
         >
           <header>
             <strong>Kingdactyl AI</strong>{' '}
-            <span>{online ? 'Connected' : 'Offline / not configured'}</span>
+            <span>{online ? 'AI service ready' : 'Offline / not configured'}</span>
             <button onClick={() => setOpen(false)} aria-label="Minimize chat">
               —
             </button>
@@ -261,6 +282,16 @@ export function AIChat() {
           ))}
           {error && <p role="alert">{error}</p>}
           <small>{usage}</small>
+          {mode === 'Control' && proposal && (
+            <aside>
+              <p>
+                The AI suggests <strong>{proposal}</strong>. No action has run.
+              </p>
+              <button disabled={busy} onClick={() => void action(proposal)}>
+                Preview suggested {proposal}
+              </button>
+            </aside>
+          )}
           <p>
             <label>
               <input
@@ -303,11 +334,13 @@ export function AIChat() {
               <p>
                 Writes require a preview and confirmation. The model cannot execute these itself.
               </p>
-              {['status', 'logs', 'plugins', 'start', 'stop', 'restart', 'backup'].map((name) => (
-                <button key={name} disabled={busy} onClick={() => void action(name)}>
-                  {name}
-                </button>
-              ))}
+              {Object.keys(toolPermissions)
+                .filter((name) => can(toolPermissions[name]!))
+                .map((name) => (
+                  <button key={name} disabled={busy || !online} onClick={() => void action(name)}>
+                    {name}
+                  </button>
+                ))}
               <details>
                 <summary>Action result</summary>
                 <pre style={{ whiteSpace: 'pre-wrap' }}>{result}</pre>

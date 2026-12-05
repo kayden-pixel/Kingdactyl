@@ -4,7 +4,7 @@ Kingdactyl is a self-hosted Minecraft management panel with a live console, file
 
 [Community Discord](https://discord.gg/uwDzfsysVs) · [Installation](docs/INSTALL.md) · [Security](SECURITY.md)
 
-This repository contains the recovered application source, not private server data. Frontend and backend builds are verified on Windows with Node.js 24. Linux installation and live Discord/Minecraft integration still require verification. See [known limits](docs/LIMITATIONS.md) before deploying publicly.
+This repository contains the recovered application source, not private server data. Frontend and backend builds are verified on Windows with Node.js 24. Clean Ubuntu source installation and private-panel health checks passed CI; live Discord/Minecraft integration and production reverse proxies still require verification. See [known limits](docs/LIMITATIONS.md) before deploying publicly.
 
 ## Quick source setup
 

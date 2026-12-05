@@ -41,7 +41,7 @@ export function AIConfiguration() {
       await call('config', 'PUT', { provider, key, model, timeout, budget, daily_limit: daily });
       setKey('');
       setMessage(
-        'Saved encrypted credentials. Key field cleared; enter the key again to replace configuration.',
+        'Settings saved. Leave the key blank to keep an existing key.',
       );
     } catch (e) {
       setMessage(String(e));

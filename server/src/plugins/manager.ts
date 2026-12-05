@@ -14,6 +14,8 @@ import type {
 import { CurseForgeClient, CURSEFORGE_BUKKIT_CLASSES } from './curseforge.js';
 import { ModrinthClient } from './modrinth.js';
 import { BASELINE_GAME_VERSIONS, compareGameVersions, compareVersionNumbers } from './versions.js';
+import { FileManager, FileAccessError } from '../files/manager.js';
+import { randomUUID } from 'node:crypto';
 
 /**
  * Manages plugins installed in the server's `plugins/` folder.
@@ -38,7 +40,17 @@ export class PluginManager {
   }
 
   get pluginsDir(): string {
-    return path.join(this.config.serverDir, 'plugins');
+    return new FileManager(this.config).resolve('plugins');
+  }
+
+  private pluginPath(name: string): string {
+    if (
+      name !== path.basename(name) ||
+      /[\\:\0]/.test(name) ||
+      !name.toLowerCase().endsWith('.jar')
+    )
+      throw new FileAccessError('Invalid plugin file name.', 400);
+    return new FileManager(this.config).resolve('plugins/' + name);
   }
 
   get curseforgeAvailable(): boolean {
@@ -73,8 +85,9 @@ export class PluginManager {
         );
       }
       const classId = options.loader
-        ? (CURSEFORGE_BUKKIT_CLASSES[options.loader.toUpperCase() as keyof typeof CURSEFORGE_BUKKIT_CLASSES] ??
-          CURSEFORGE_BUKKIT_CLASSES.Paper)
+        ? (CURSEFORGE_BUKKIT_CLASSES[
+            options.loader.toUpperCase() as keyof typeof CURSEFORGE_BUKKIT_CLASSES
+          ] ?? CURSEFORGE_BUKKIT_CLASSES.Paper)
         : CURSEFORGE_BUKKIT_CLASSES.Paper;
       const result = await this.curseforge.search({
         query: options.query,
@@ -102,7 +115,10 @@ export class PluginManager {
       if (installedPlugin) {
         project.installed = true;
         project.installedVersion = installedPlugin.version;
-        project.updateAvailable = this.isNewer(project.latestCompatibleVersion, installedPlugin.version);
+        project.updateAvailable = this.isNewer(
+          project.latestCompatibleVersion,
+          installedPlugin.version,
+        );
       }
     }
 
@@ -200,8 +216,8 @@ export class PluginManager {
       if (!entry.toLowerCase().endsWith('.jar')) continue;
 
       const absolute = path.join(this.pluginsDir, entry);
-      const stats = await fs.stat(absolute).catch(() => null);
-      if (!stats) continue;
+      const stats = await fs.lstat(absolute).catch(() => null);
+      if (!stats?.isFile()) continue;
 
       // A jar whose name starts with a dot is disabled in Paper.
       const enabled = !entry.startsWith('.');
@@ -246,15 +262,37 @@ export class PluginManager {
           }
 
           let settled = false;
-          const finish = (result: { name: string | null; version: string | null; main: string | null }) => {
+          let scanned = 0;
+          let closed = false;
+          let finalResult:
+            { name: string | null; version: string | null; main: string | null } | undefined;
+          let activeStream: import('node:stream').Readable | undefined;
+          zipfile.once('close', () => {
+            closed = true;
+            if (finalResult) resolve(finalResult);
+          });
+          const timer = setTimeout(() => finish({ name: null, version: null, main: null }), 5000);
+          const finish = (result: {
+            name: string | null;
+            version: string | null;
+            main: string | null;
+          }) => {
             if (settled) return;
             settled = true;
-            resolve(result);
+            finalResult = result;
+            clearTimeout(timer);
+            activeStream?.destroy();
+            zipfile.close();
+            if (closed) resolve(result);
           };
 
           zipfile.on('error', () => finish({ name: null, version: null, main: null }));
 
           zipfile.on('entry', (entry) => {
+            if (++scanned > 50000) {
+              finish({ name: null, version: null, main: null });
+              return;
+            }
             const name = entry.fileName.replace(/\\/g, '/');
 
             // Only the descriptor at the jar root is read.
@@ -265,13 +303,28 @@ export class PluginManager {
               return;
             }
 
+            if (entry.uncompressedSize > 1024 * 1024) {
+              finish({ name: null, version: null, main: null });
+              return;
+            }
+
             zipfile.openReadStream(entry, (streamError, stream) => {
               if (streamError || !stream) {
                 finish({ name: null, version: null, main: null });
                 return;
               }
               const chunks: Buffer[] = [];
-              stream.on('data', (chunk) => chunks.push(chunk as Buffer));
+              activeStream = stream;
+              let bytes = 0;
+              stream.on('data', (chunk) => {
+                bytes += (chunk as Buffer).length;
+                if (bytes > 1024 * 1024) {
+                  stream.destroy();
+                  finish({ name: null, version: null, main: null });
+                  return;
+                }
+                chunks.push(chunk as Buffer);
+              });
               stream.on('error', () => finish({ name: null, version: null, main: null }));
               stream.on('end', () => {
                 finish(parseDescriptor(Buffer.concat(chunks).toString('utf8')));
@@ -327,7 +380,11 @@ export class PluginManager {
     const installedFiles: string[] = [];
     const visited = new Set<string>();
 
-    const installOne = async (source: PluginSource, projectId: string, versionId: string): Promise<void> => {
+    const installOne = async (
+      source: PluginSource,
+      projectId: string,
+      versionId: string,
+    ): Promise<void> => {
       const key = `${source}:${projectId}:${versionId}`;
       if (visited.has(key)) return;
       visited.add(key);
@@ -362,15 +419,20 @@ export class PluginManager {
           ? await this.curseforge.download(Number(versionId))
           : await this.modrinth.download(version);
 
-      const destination = path.join(this.pluginsDir, download.fileName);
+      this.pluginPath(download.fileName);
       await fs.mkdir(this.pluginsDir, { recursive: true });
-      await fs.writeFile(destination, download.buffer);
+      await new FileManager(this.config).saveUpload(
+        'plugins/' + download.fileName,
+        download.buffer,
+        false,
+      );
 
       installedFiles.push(download.fileName);
       // The project the jar came from is recorded, so the updater can find
       // the project later and offer a newer version. CurseForge is addressed
       // by its numeric class id, Modrinth by its slug.
-      const project = source === 'curseforge' ? options.projectId : options.projectSlug ?? options.projectId;
+      const project =
+        source === 'curseforge' ? options.projectId : (options.projectSlug ?? options.projectId);
       this.recordInstallation(
         download.fileName,
         project,
@@ -388,7 +450,12 @@ export class PluginManager {
   }
 
   /** Installs a manually uploaded jar after validating it. */
-  async installUpload(fileName: string, buffer: Buffer, actor: string): Promise<{ fileName: string }> {
+  async installUpload(
+    fileName: string,
+    buffer: Buffer,
+    actor: string,
+    overwrite = false,
+  ): Promise<{ fileName: string }> {
     if (!fileName.toLowerCase().endsWith('.jar')) {
       throw new Error('Only .jar files can be installed as plugins.');
     }
@@ -401,14 +468,37 @@ export class PluginManager {
     }
 
     await fs.mkdir(this.pluginsDir, { recursive: true });
-    const destination = path.join(this.pluginsDir, path.basename(fileName));
-    const temporary = destination + '.upload';
+    const destination = this.pluginPath(fileName);
+    const temporary = destination + '.upload-' + randomUUID();
     try {
       await fs.writeFile(temporary, buffer, { flag: 'wx' });
       const descriptor = await this.readDescriptor(temporary);
-      if (!descriptor.name || !descriptor.main) throw new Error('JAR must contain a valid Bukkit or Paper plugin descriptor.');
-      await fs.rename(temporary, destination);
-    } finally { await fs.unlink(temporary).catch(() => undefined); }
+      if (!descriptor.name || !descriptor.main)
+        throw new Error('JAR must contain a valid Bukkit or Paper plugin descriptor.');
+      const previous = await this.readDescriptor(destination);
+      await new FileManager(this.config).saveUpload(
+        'plugins/' + fileName,
+        buffer,
+        overwrite,
+        (backup) => {
+          this.db
+            .prepare(
+              'INSERT INTO plugin_backups (file_name,backup_path,version,source,reason,created_at,actor) VALUES(?,?,?,?,?,?,?)',
+            )
+            .run(
+              fileName,
+              backup,
+              previous.version,
+              'local',
+              'before confirmed upload replacement',
+              new Date().toISOString(),
+              actor,
+            );
+        },
+      );
+    } finally {
+      await fs.unlink(temporary).catch(() => undefined);
+    }
 
     this.recordInstallation(
       path.basename(fileName),
@@ -435,13 +525,17 @@ export class PluginManager {
   }
 
   private async setEnabled(fileName: string, enabled: boolean, actor: string): Promise<string> {
+    this.pluginPath(fileName);
     const safeName = path.basename(fileName);
     if (!safeName.toLowerCase().endsWith('.jar')) {
       throw new Error('Invalid plugin file name.');
     }
 
-    const current = path.join(this.pluginsDir, safeName);
-    const alternative = path.join(this.pluginsDir, enabled ? `.${safeName}` : safeName.replace(/^\./, ''));
+    const current = this.pluginPath(safeName);
+    const alternative = path.join(
+      this.pluginsDir,
+      enabled ? `.${safeName}` : safeName.replace(/^\./, ''),
+    );
 
     // The jar may already be in the opposite state.
     const source = fsSync.existsSync(current) ? current : alternative;
@@ -451,10 +545,15 @@ export class PluginManager {
 
     const target = path.join(
       this.pluginsDir,
-      enabled ? path.basename(source).replace(/^\./, '') : `.${path.basename(source).replace(/^\./, '')}`,
+      enabled
+        ? path.basename(source).replace(/^\./, '')
+        : `.${path.basename(source).replace(/^\./, '')}`,
     );
 
-    await fs.rename(source, target);
+    await new FileManager(this.config).rename(
+      'plugins/' + path.basename(source),
+      'plugins/' + path.basename(target),
+    );
     this.recordInstallation(
       path.basename(target),
       null,
@@ -470,6 +569,7 @@ export class PluginManager {
 
   /** Removes a plugin jar from the plugins folder. */
   async remove(fileName: string, actor: string): Promise<void> {
+    this.pluginPath(fileName);
     const safeName = path.basename(fileName);
     if (!safeName.toLowerCase().endsWith('.jar')) {
       throw new Error('Invalid plugin file name.');
@@ -479,7 +579,7 @@ export class PluginManager {
     const match = entries.find((entry) => entry.replace(/^\./, '') === safeName);
     if (!match) throw new Error(`Plugin ${safeName} was not found.`);
 
-    await fs.unlink(path.join(this.pluginsDir, match));
+    await new FileManager(this.config).remove('plugins/' + match);
     this.recordInstallation(safeName, null, 'local', null, 'remove', actor, true, null);
   }
 
@@ -579,7 +679,11 @@ export function compareVersions(a: string, b: string): number {
  * Only the top-level scalar keys are needed, so the document is scanned
  * line by line instead of pulling in a full YAML parser for one file.
  */
-function parseDescriptor(source: string): { name: string | null; version: string | null; main: string | null } {
+function parseDescriptor(source: string): {
+  name: string | null;
+  version: string | null;
+  main: string | null;
+} {
   const result: { name: string | null; version: string | null; main: string | null } = {
     name: null,
     version: null,

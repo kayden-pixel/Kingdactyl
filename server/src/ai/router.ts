@@ -132,15 +132,23 @@ export function aiRouter(
       try {
         online = (await upstream('/health')).ok;
       } catch {}
+      const current = read(req.authUser!.id);
+      const configured = (c: ProviderConfig | undefined) =>
+        Boolean(c?.model && (c.provider === 'ollama' || c.key));
       res.json({
         enabled: process.env.KINGDACTYL_AI_ENABLED === '1',
         online,
-        configured: Boolean(read(req.authUser!.id)),
+        configured: configured(current),
+        defaultProvider: current?.provider,
+        defaultModel: current?.model,
         profiles: (
           db
             .prepare('SELECT provider FROM ai_provider_profiles WHERE user_id=?')
             .all(req.authUser!.id) as { provider: string }[]
-        ).map((p) => ({ provider: p.provider, model: read(req.authUser!.id, p.provider)!.model })),
+        )
+          .map((p) => read(req.authUser!.id, p.provider))
+          .filter(configured)
+          .map((c) => ({ provider: c!.provider, model: c!.model })),
         providers: ['openai', 'gemini', 'ollama', 'custom', 'grok', 'minimax', 'openrouter'],
         unavailable: {
           chatgpt: 'Registered OAuth client and eligibility verification required.',
@@ -294,6 +302,16 @@ export function aiRouter(
             mode: b.mode,
             message: redact(b.message),
             context,
+            allowed_actions:
+              b.mode === 'Control'
+                ? [...writes].filter(
+                    (name) =>
+                      user.isOwner ||
+                      effectivePermissions(user.role, user.sections).includes(
+                        permissions[name as keyof Tools],
+                      ),
+                  )
+                : [],
           },
           abort.signal,
         );

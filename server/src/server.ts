@@ -243,6 +243,18 @@ export class KingDactylServer {
         crossOriginEmbedderPolicy: false,
       }),
     );
+    this.app.use('/api',(req,res,next)=>{
+      if(['GET','HEAD','OPTIONS'].includes(req.method)){next();return;}
+      const origin=req.get('origin');
+      if(origin){
+        try{const expected=this.config.panelUrl?new URL(this.config.panelUrl).origin:`${req.protocol}://${req.get('host')}`;
+          if(new URL(origin).origin===expected){next();return;}
+        }catch{/* Invalid/null browser origins are not trusted. */}
+        res.status(403).json({error:'untrusted_origin'});return;
+      }
+      if(['cross-site','same-site'].includes(req.get('sec-fetch-site')??'')){res.status(403).json({error:'untrusted_origin'});return;}
+      next();
+    });
     this.app.use(express.json({ limit: '10mb' }));
     this.app.use(express.urlencoded({ extended: false, limit: '10mb' }));
     this.app.use(cookieParser());
@@ -1019,6 +1031,7 @@ export class KingDactylServer {
           file.originalname,
           file.buffer,
           this.actor(req),
+          request.body?.overwrite === 'true',
         );
         this.audit.record({
           actor: this.actor(req),
@@ -2232,6 +2245,7 @@ export class KingDactylServer {
         res.status(404).json({ error: 'not_found', message: 'No logo was uploaded.' });
         return;
       }
+      res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
       res.sendFile(file);
     });
 

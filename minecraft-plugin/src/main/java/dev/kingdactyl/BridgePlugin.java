@@ -64,7 +64,7 @@ public final class BridgePlugin extends JavaPlugin implements Listener {
         HttpRequest req = HttpRequest.newBuilder(base.uri()).timeout(Duration.ofSeconds(5))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload))).build();
-        return client.send(req, HttpResponse.BodyHandlers.ofString());
+        return client.send(req, new BoundedTextHandler(200_000));
     }
     private void enqueue(String type, Player player, String text) {
         if (events.size() >= 200) return;
@@ -89,7 +89,7 @@ public final class BridgePlugin extends JavaPlugin implements Listener {
                     Bukkit.getScheduler().runTask(this, () -> { Player p = Bukkit.getPlayerExact(player); if (p != null) p.sendMessage(ok ? "Discord account linked." : "Link failed. Request a fresh private code in Discord."); });
                 }
             }
-            HttpResponse<String> response = client.send(request("/api/bridge/messages"), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = client.send(request("/api/bridge/messages"), new BoundedTextHandler(200_000));
             if (response.statusCode() != 200 || response.body().length() > 200_000) throw new IllegalStateException();
             JsonObject body = gson.fromJson(response.body(), JsonObject.class);
             if (body.get("protocol").getAsInt() != PROTOCOL) throw new IllegalStateException();
