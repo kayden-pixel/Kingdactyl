@@ -135,20 +135,25 @@ export function aiRouter(
       const current = read(req.authUser!.id);
       const configured = (c: ProviderConfig | undefined) =>
         Boolean(c?.model && (c.provider === 'ollama' || c.key));
+      const profiles = (
+        db
+          .prepare('SELECT provider FROM ai_provider_profiles WHERE user_id=?')
+          .all(req.authUser!.id) as { provider: string }[]
+      )
+        .map((p) => read(req.authUser!.id, p.provider))
+        .filter((c): c is ProviderConfig => Boolean(c));
+      if (current && !profiles.some((c) => c.provider === current.provider)) profiles.push(current);
       res.json({
         enabled: process.env.KINGDACTYL_AI_ENABLED === '1',
         online,
-        configured: configured(current),
+        configured: profiles.some(configured),
         defaultProvider: current?.provider,
         defaultModel: current?.model,
-        profiles: (
-          db
-            .prepare('SELECT provider FROM ai_provider_profiles WHERE user_id=?')
-            .all(req.authUser!.id) as { provider: string }[]
-        )
-          .map((p) => read(req.authUser!.id, p.provider))
-          .filter(configured)
-          .map((c) => ({ provider: c!.provider, model: c!.model })),
+        profiles: profiles.map((c) => ({
+          provider: c.provider,
+          model: c.model,
+          configured: configured(c),
+        })),
         providers: ['openai', 'gemini', 'ollama', 'custom', 'grok', 'minimax', 'openrouter'],
         unavailable: {
           chatgpt: 'Registered OAuth client and eligibility verification required.',

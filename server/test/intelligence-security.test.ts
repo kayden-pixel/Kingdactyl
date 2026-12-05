@@ -161,6 +161,26 @@ test('sockets enforce command permission, origin and session revocation; AI tool
       await fetch(base + '/api/ai/status', { headers: { Cookie: ceo } })
     ).json()) as { profiles: unknown[] };
     assert.deepEqual(otherStatus.profiles, []);
+    assert.equal(
+      (
+        await fetch(base + '/api/ai/config', {
+          method: 'PUT',
+          headers: { Cookie: owner, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'gemini', key: '', model: 'not-configured' }),
+        })
+      ).status,
+      200,
+    );
+    const providerStatus = (await (
+      await fetch(base + '/api/ai/status', { headers: { Cookie: owner } })
+    ).json()) as {
+      configured: boolean;
+      defaultProvider: string;
+      profiles: { provider: string; configured: boolean }[];
+    };
+    assert.equal(providerStatus.defaultProvider, 'gemini');
+    assert.equal(providerStatus.profiles.find((p) => p.provider === 'gemini')?.configured, false);
+    assert.equal(providerStatus.profiles.find((p) => p.provider === 'openai')?.configured, true);
     const missingProfile = await fetch(base + '/api/ai/chat', {
       method: 'POST',
       headers: { Cookie: owner, 'Content-Type': 'application/json' },

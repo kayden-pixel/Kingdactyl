@@ -26,7 +26,9 @@ export function AIChat() {
     [usage, setUsage] = useState(''),
     [sources, setSources] = useState<{ title: string; url: string }[]>([]),
     [result, setResult] = useState('');
-  const [profiles, setProfiles] = useState<{ provider: string; model: string }[]>([]),
+  const [profiles, setProfiles] = useState<
+      { provider: string; model: string; configured?: boolean }[]
+    >([]),
     [provider, setProvider] = useState(''),
     [model, setModel] = useState('');
   const cancel = useRef<AbortController | null>(null),
@@ -224,8 +226,9 @@ export function AIChat() {
               }}
             >
               {profiles.map((p) => (
-                <option key={p.provider} value={p.provider}>
+                <option key={p.provider} value={p.provider} disabled={p.configured === false}>
                   {p.provider}
+                  {p.configured === false ? ' — add credentials in Settings' : ''}
                 </option>
               ))}
             </select>
@@ -316,7 +319,15 @@ export function AIChat() {
               onChange={(e) => setInput(e.target.value)}
               maxLength={8000}
             />
-            <button disabled={busy || !online}>Send</button>
+            <button
+              disabled={
+                busy ||
+                !online ||
+                !profiles.some((p) => p.provider === provider && p.configured !== false)
+              }
+            >
+              Send
+            </button>
             <button type="button" disabled={!busy} onClick={() => cancel.current?.abort()}>
               Stop
             </button>
