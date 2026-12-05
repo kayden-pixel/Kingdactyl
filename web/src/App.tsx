@@ -1,3 +1,4 @@
+import { ErrorsPage } from './pages/Errors';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import { useAuth } from './context/AuthContext';
@@ -47,6 +48,7 @@ export function App() {
       <Route element={<AppShell />}>
         <Route path="/overview" element={<OverviewPage />} />
         <Route path="/console" element={<ConsolePage />} />
+        <Route path="/errors" element={<ErrorsPage />} />
         <Route path="/files" element={<FileManagerPage />} />
         <Route path="/files/:path" element={<FileManagerPage />} />
         <Route path="/plugins" element={<PluginManagerPage />} />

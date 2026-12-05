@@ -261,7 +261,7 @@ export function PluginManagerPage() {
       for (const file of Array.from(fileList)) {
         const existing = installedQuery.data?.plugins?.some(plugin => plugin.fileName === file.name);
         if (existing && !window.confirm(`Replace ${file.name}? The current JAR will be backed up for rollback.`)) continue;
-        await pluginsApi.upload(file);
+        await pluginsApi.upload(file,Boolean(existing));
       }
       toast.success(`Uploaded ${fileList.length} JAR(s).`);
       installedQuery.reload();

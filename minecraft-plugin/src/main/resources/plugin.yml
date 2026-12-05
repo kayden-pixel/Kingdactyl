@@ -1,0 +1,15 @@
+name: KingdactylBridge
+version: 0.1.0
+main: dev.kingdactyl.BridgePlugin
+api-version: '26.3'
+description: Independent authenticated chat bridge for Kingdactyl
+commands:
+  kdlink:
+    description: Link your Minecraft account using a private Discord code
+    usage: /kdlink <code>
+  kdbridge:
+    description: Show bridge connection status
+    permission: kingdactyl.bridge.status
+permissions:
+  kingdactyl.bridge.status:
+    default: op

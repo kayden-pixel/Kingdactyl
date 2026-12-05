@@ -250,7 +250,7 @@ export class FileManager {
     return { buffer, name: path.basename(absolute), size: stats.size };
   }
 
-  async saveUpload(relative: string, buffer: Buffer, overwrite = false): Promise<string> {
+  async saveUpload(relative: string, buffer: Buffer, overwrite = false, onBackup?: (backupPath:string)=>void): Promise<string> {
     const absolute = this.resolve(relative);
     if (path.basename(absolute).includes('/')) {
       throw new FileAccessError('Invalid file name.', 400);
@@ -258,7 +258,7 @@ export class FileManager {
     const existing = await fs.lstat(absolute).catch(() => null);
     if (existing && !overwrite) throw new FileAccessError('File already exists. Confirm replacement.', 409);
     if (existing && !existing.isFile()) throw new FileAccessError('Only regular files may be replaced.', 409);
-    if (existing) await this.createBackup(absolute);
+    if (existing) {const backup=await this.createBackup(absolute);onBackup?.(backup);}
     await fs.mkdir(path.dirname(absolute), { recursive: true });
     this.resolve(relative);
     await this.atomicWrite(absolute, buffer, overwrite);
@@ -330,6 +330,8 @@ export class FileManager {
 
     const targetReal = fsSync.realpathSync(targetDir);
     let extracted = 0;
+    let expandedBytes = 0;
+    let entries = 0;
 
     await new Promise<void>((resolve, reject) => {
       yauzl.open(archivePath, { lazyEntries: true }, (openError, zipfile) => {
@@ -341,6 +343,10 @@ export class FileManager {
         zipfile.on('error', reject);
 
         zipfile.on('entry', (entry: yauzl.Entry) => {
+          expandedBytes += entry.uncompressedSize;
+          if (++entries > 4096 || expandedBytes > 512 * 1024 * 1024) {
+            zipfile.close(); reject(new FileAccessError('Archive exceeds extraction limits.', 400)); return;
+          }
           const entryName = entry.fileName.replace(/\\/g, '/');
 
           // Reject absolute paths and traversal.
@@ -351,6 +357,8 @@ export class FileManager {
           }
 
           const destination = path.resolve(targetDir, entryName);
+          try { this.resolve(this.toRelative(destination)); }
+          catch (error) { zipfile.close(); reject(error); return; }
           const relative = path.relative(targetReal, destination);
           if (relative.startsWith('..') || path.isAbsolute(relative)) {
             zipfile.close();
@@ -382,7 +390,8 @@ export class FileManager {
 
             fs.mkdir(path.dirname(destination), { recursive: true })
               .then(() => {
-                const out = fsSync.createWriteStream(destination);
+                // Refuse replacement and final symlink traversal. Caller must move old files first.
+                const out = fsSync.createWriteStream(destination, { flags: 'wx' });
                 stream.pipe(out);
                 out.on('close', () => {
                   extracted += 1;

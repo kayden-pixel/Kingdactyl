@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { list as listTar, extract as extractTar } from 'tar';
 import type { Config } from '../config.js';
 import type { Db } from '../db.js';
 import type { Backup } from '../contract.js';
@@ -30,21 +31,56 @@ export class BackupManager {
    * These hold transient data that would bloat an archive without making
    * it more recoverable.
    */
-  private static readonly EXCLUDES = ['cache', 'logs', 'crash-reports', 'libraries', 'versions'];
+  private static readonly EXCLUDES = [
+    'cache',
+    'logs',
+    'crash-reports',
+    'libraries',
+    'versions',
+    '.kingdactyl-process.lock',
+  ];
 
   /** Creates a backup now. */
-  async create(options: { origin: 'manual' | 'scheduled'; includesWorlds: boolean }): Promise<Backup> {
+  async create(options: {
+    origin: 'manual' | 'scheduled';
+    includesWorlds: boolean;
+    prune?: boolean;
+  }): Promise<Backup> {
+    return this.controller.runOfflineMaintenance(() => this.createExclusive(options));
+  }
+
+  private async createExclusive(options: {
+    origin: 'manual' | 'scheduled';
+    includesWorlds: boolean;
+    prune?: boolean;
+  }): Promise<Backup> {
+    if (!options.includesWorlds)
+      throw new Error('Only complete world-inclusive backups are supported.');
+    if (this.controller.currentState !== 'offline' && this.controller.currentState !== 'crashed') {
+      throw new Error('Stop Minecraft before creating a consistent backup.');
+    }
+    const nested = path.relative(this.config.serverDir, this.config.backupDir);
+    if (nested === '' || (!nested.startsWith('..') && !path.isAbsolute(nested)))
+      throw new Error('Backup directory must be outside the Minecraft directory.');
     const id = randomUUID();
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const fileName = `backup-${stamp}.tar.gz`;
     const archivePath = path.join(this.config.backupDir, fileName);
 
-    await fs.mkdir(this.config.backupDir, { recursive: true });
+    await fs.mkdir(this.config.backupDir, { recursive: true, mode: 0o700 });
+    const actualServer = await fs.realpath(this.config.serverDir),
+      actualBackup = await fs.realpath(this.config.backupDir);
+    const actualRelative = path.relative(actualServer, actualBackup);
+    if (
+      actualRelative === '' ||
+      (!actualRelative.startsWith('..') && !path.isAbsolute(actualRelative))
+    )
+      throw new Error('Backup directory resolves inside the Minecraft directory.');
+    await fs.writeFile(archivePath, Buffer.alloc(0), { flag: 'wx', mode: 0o600 });
 
     const startedAt = Date.now();
 
-    // A live world can be captured while the server runs, but the world
-    // data may be mid-write. The caller decides whether to stop first.
+    // The controller holds an offline maintenance guard throughout the operation.
     const args = ['-czf', archivePath, '-C', this.config.serverDir];
     for (const exclude of BackupManager.EXCLUDES) {
       args.push(`--exclude=${exclude}`);
@@ -85,7 +121,7 @@ export class BackupManager {
         backup.durationSeconds,
       );
 
-    await this.prune();
+    if (options.prune !== false) await this.prune();
 
     return backup;
   }
@@ -129,9 +165,14 @@ export class BackupManager {
   /** Absolute path of a backup archive. */
   pathFor(id: string): string | null {
     const row = this.db.prepare('SELECT file_name FROM backups WHERE id = ?').get(id) as
-      | { file_name: string }
-      | undefined;
+      { file_name: string } | undefined;
     if (!row) return null;
+    if (
+      path.basename(row.file_name) !== row.file_name ||
+      row.file_name.includes('\\') ||
+      row.file_name.includes(':')
+    )
+      return null;
     return path.join(this.config.backupDir, row.file_name);
   }
 
@@ -142,6 +183,10 @@ export class BackupManager {
    * world as the server writes to it.
    */
   async restore(id: string): Promise<void> {
+    return this.controller.runOfflineMaintenance(() => this.restoreExclusive(id));
+  }
+
+  private async restoreExclusive(id: string): Promise<void> {
     if (this.controller.currentState !== 'offline' && this.controller.currentState !== 'crashed') {
       throw new Error('Stop the Minecraft server before restoring a backup.');
     }
@@ -151,7 +196,72 @@ export class BackupManager {
       throw new Error('That backup archive is no longer available.');
     }
 
-    await runCommand('tar', ['-xzf', archivePath, '-C', this.config.serverDir]);
+    const record = this.db
+      .prepare('SELECT checksum, includes_worlds FROM backups WHERE id = ?')
+      .get(id) as { checksum: string | null; includes_worlds: number } | undefined;
+    if (!record?.checksum || (await this.checksum(archivePath)) !== record.checksum)
+      throw new Error('Backup checksum verification failed.');
+    if (!record.includes_worlds)
+      throw new Error('Partial/legacy archives require a separately reviewed restoration.');
+    const server = path.resolve(this.config.serverDir);
+    const dataRelative = path.relative(server, path.resolve(this.config.dataDir));
+    if (
+      server === path.dirname(server) ||
+      dataRelative === '' ||
+      (!dataRelative.startsWith('..') && !path.isAbsolute(dataRelative)) ||
+      (await fs.realpath(server)) !== server
+    ) {
+      throw new Error(
+        'Restore requires a dedicated, non-symlink Minecraft directory with panel data outside it.',
+      );
+    }
+    let count = 0,
+      expanded = 0;
+    await listTar({
+      file: archivePath,
+      strict: true,
+      onEntry: (entry) => {
+        const name = entry.path.replace(/^\.\//, '');
+        if (
+          ++count > 1000000 ||
+          (expanded += entry.size) > Math.max(this.config.backupMaxBytes * 4, 1024 ** 3) ||
+          name.includes('\\') ||
+          name.includes(':') ||
+          name.startsWith('/') ||
+          name.split('/').includes('..') ||
+          name.split('/').includes('.kingdactyl-process.lock') ||
+          !['File', 'Directory', 'OldFile', 'ContiguousFile'].includes(entry.type)
+        ) {
+          throw new Error(
+            'Archive has unsafe paths, links, unsupported entries or excessive size.',
+          );
+        }
+      },
+    });
+    // Extract fully before touching the original directory. Never overlay a live tree.
+    const staged = await fs.mkdtemp(path.join(path.dirname(server), '.kingdactyl-restore-'));
+    const previous = path.join(path.dirname(server), `.kingdactyl-before-restore-${randomUUID()}`);
+    try {
+      await extractTar({
+        file: archivePath,
+        cwd: staged,
+        strict: true,
+        preservePaths: false,
+        preserveOwner: false,
+      });
+      await this.createExclusive({ origin: 'manual', includesWorlds: true, prune: false });
+      this.controller.prepareReplacementDirectory(staged);
+      await fs.rename(server, previous);
+      try {
+        await fs.rename(staged, server);
+      } catch (error) {
+        await fs.rename(previous, server);
+        throw error;
+      }
+      // Retain the old directory for explicit owner-reviewed cleanup after validation.
+    } finally {
+      await fs.rm(staged, { recursive: true, force: true });
+    }
   }
 
   /** Deletes a backup archive and its record. */
@@ -188,13 +298,10 @@ export class BackupManager {
     return removed;
   }
 
-  private async checksum(filePath: string): Promise<string | null> {
-    try {
-      const buffer = await fs.readFile(filePath);
-      return createHash('sha256').update(buffer).digest('hex');
-    } catch {
-      return null;
-    }
+  private async checksum(filePath: string): Promise<string> {
+    const hash = createHash('sha256');
+    for await (const chunk of fsSync.createReadStream(filePath)) hash.update(chunk);
+    return hash.digest('hex');
   }
 }
 
@@ -205,7 +312,7 @@ export function runCommand(command: string, args: string[]): Promise<void> {
     let stderr = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
-      stderr += chunk;
+      stderr = (stderr + chunk).slice(-16_384);
     });
     child.on('error', (error) => {
       reject(new Error(`${command} could not run: ${error.message}`));

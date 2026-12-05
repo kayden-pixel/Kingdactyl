@@ -2,6 +2,7 @@ import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from 'node:c
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { ConsoleLine, ConsoleStream, ServerState, StartupIssue } from '../contract.js';
 import { stripAnsi } from './console-parse.js';
 import type { Config } from '../config.js';
@@ -89,6 +90,32 @@ export class MinecraftController extends EventEmitter {
   private lineRemainder = '';
   private startedAt: number | null = null;
   private stopping = false;
+  private startPending = false;
+  private processLock: string | null = null;
+  private offlineMaintenance = false;
+
+  async runOfflineMaintenance<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.offlineMaintenance || this.startPending || !['offline', 'crashed'].includes(this.state)) {
+      throw new Error('Stop Minecraft and wait for other maintenance operations first.');
+    }
+    const value = JSON.stringify({panelPid:process.pid,nonce:randomUUID(),at:Date.now(),operation:'maintenance'});
+    fs.writeFileSync(path.join(this.options.config.serverDir,'.kingdactyl-process.lock'),value,{flag:'wx',mode:0o600});
+    this.processLock = value;
+    this.offlineMaintenance = true;
+    try { return await operation(); } finally { this.offlineMaintenance = false;this.releaseProcessLock(); }
+  }
+
+  prepareReplacementDirectory(directory: string): void {
+    if (!this.offlineMaintenance || !this.processLock) throw new Error('No active maintenance guard.');
+    fs.writeFileSync(path.join(directory,'.kingdactyl-process.lock'),this.processLock,{flag:'wx',mode:0o600});
+  }
+
+  private releaseProcessLock(): void {
+    if (!this.processLock) return;
+    const lock = path.join(this.options.config.serverDir, '.kingdactyl-process.lock');
+    try { if (fs.readFileSync(lock,'utf8') === this.processLock) fs.unlinkSync(lock); } catch { /* Manual recovery may be required after a host failure. */ }
+    this.processLock = null;
+  }
   private lastExitCode: number | null = null;
 
   /** Until this time the lines that arrive belong to an internal command. */
@@ -261,6 +288,19 @@ export class MinecraftController extends EventEmitter {
    * instance cannot create a duplicate server.
    */
   async start(): Promise<void> {
+    if (this.offlineMaintenance) throw new Error('Minecraft has an active backup or restoration operation.');
+    if (this.startPending) throw new Error('Minecraft startup is already pending.');
+    this.startPending = true;
+    try {
+      const value=JSON.stringify({panelPid:process.pid,nonce:randomUUID(),at:Date.now()});
+      try { fs.writeFileSync(path.join(this.options.config.serverDir,'.kingdactyl-process.lock'),value,{flag:'wx',mode:0o600}); }
+      catch { throw new Error('Minecraft directory is missing or locked. Verify no other panel/server process is using it before manually recovering a stale .kingdactyl-process.lock.'); }
+      this.processLock=value;
+      await this.startExclusive();
+    } finally { this.startPending = false; if(!this.child)this.releaseProcessLock(); }
+  }
+
+  private async startExclusive(): Promise<void> {
     if (this.child) {
       throw new Error('The Minecraft server is already running.');
     }
@@ -319,12 +359,14 @@ export class MinecraftController extends EventEmitter {
     child.stderr.on('data', (chunk: string) => this.consume(chunk, 'stderr'));
 
     child.on('error', (error) => {
+      this.releaseProcessLock();
       this.push('system', `Failed to start the Minecraft server: ${error.message}`);
       this.setState('offline');
       this.child = null;
     });
 
     child.on('exit', (code, signal) => {
+      this.releaseProcessLock();
       this.child = null;
       this.startedAt = null;
       this.lastExitCode = code;
@@ -447,6 +489,10 @@ export class MinecraftController extends EventEmitter {
     this.lineRemainder += chunk;
     const parts = this.lineRemainder.split(/\r?\n/);
     this.lineRemainder = parts.pop() ?? '';
+    if (this.lineRemainder.length > 32_768) {
+      this.push(stream, this.lineRemainder.slice(0, 32_768));
+      this.lineRemainder = '';
+    }
     for (const part of parts) {
       this.push(stream, part);
     }
@@ -459,7 +505,7 @@ export class MinecraftController extends EventEmitter {
       stream,
       // Paper colour codes are removed here so the console, the log file and
       // the parsers all work with plain text.
-      text: stripAnsi(text),
+      text: stripAnsi(text).slice(0, 32_768),
       // Lines that belong to the panel's own checks are marked, so the
       // console can hide them without losing them.
       internal: options.internal ?? Date.now() < this.internalUntil,
@@ -472,6 +518,12 @@ export class MinecraftController extends EventEmitter {
 
     if (this.options.logFile) {
       try {
+        if (fs.existsSync(this.options.logFile) && fs.statSync(this.options.logFile).size >= 16 * 1024 * 1024) {
+          for (let i = 3; i >= 1; i--) {
+            const from = i === 1 ? this.options.logFile : `${this.options.logFile}.${i - 1}`;
+            if (fs.existsSync(from)) fs.renameSync(from, `${this.options.logFile}.${i}`);
+          }
+        }
         fs.appendFileSync(
           this.options.logFile,
           `${new Date(line.at).toISOString()} [${stream}]${line.internal ? ' [internal]' : ''} ${line.text}\n`,
@@ -514,7 +566,9 @@ export class MinecraftController extends EventEmitter {
     if (!this.options.logFile) return [];
     try {
       if (!fs.existsSync(this.options.logFile)) return [];
-      const raw = fs.readFileSync(this.options.logFile, 'utf8');
+      const fd = fs.openSync(this.options.logFile, 'r');
+      let raw: string;
+      try { const size = fs.fstatSync(fd).size; const buffer = Buffer.alloc(Math.min(size, 1024 * 1024)); fs.readSync(fd, buffer, 0, buffer.length, Math.max(0, size-buffer.length)); raw = buffer.toString('utf8'); } finally { fs.closeSync(fd); }
       const lines = raw.split(/\r?\n/).filter(Boolean).slice(-maxLines);
       const restored: ConsoleLine[] = [];
       for (const raw2 of lines) {

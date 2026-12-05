@@ -100,3 +100,21 @@ For removal, stop only the Kingdactyl process and remove only its own approved s
 - No frontend: run `npm run build` and check `web/dist`.
 
 For community help: https://discord.gg/uwDzfsysVs. Remove secrets and private player information from diagnostic reports.
+
+## Optional AI and Discord
+
+Use [AI setup](AI.md) for Python 3.12/3.13, a separate virtual environment, private loopback authentication, lifecycle and rollback. The Linux source helper accepts `--with-ai` after its destination; this installs pinned Python dependencies but does not enable paid inference or require credentials. Use [Discord setup](DISCORD.md) for your own bot, encrypted settings and independently compiled plugin. Neither integration depends on ModAI.
+
+A missing/offline AI service must not prevent panel use. The existing Node backend remains authoritative. Run `npm test`, `npm run typecheck`, Python tests and the Java build before adopting a feature branch. See [verification](VERIFICATION.md) for what has actually run.
+
+After an abnormal panel/host failure, a `.kingdactyl-process.lock` can remain in the Minecraft directory. Do not blindly delete it: first verify through your process manager and OS that no panel or Java server still owns the directory or public port. Stop the conflicting process through its owner, preserve saved data, then recover the stale lock manually. The lock is deliberately fail-closed; it is not a daemon-adoption mechanism.
+
+### Operational restore behavior
+
+The panel's operational backup excludes transient/runtime folders listed in [limitations](LIMITATIONS.md); separately preserve full private state and external databases. Restore requires a dedicated Minecraft directory, panel data outside that directory, sufficient space for extraction and a recovery copy, and offline Minecraft. It rejects partial legacy archives, unsafe paths, symbolic/hard links and special files. A successful restore retains `.kingdactyl-before-restore-*` beside the server directory. Validate the restored world before planning cleanup of that retained tree and its stale process-lock record. No retained tree is automatically deleted.
+
+### Development terminals
+
+For portable Windows/Linux development, run `npm run dev:server` in one terminal and `npm run dev:web` in another. Use the local Vite address and its API proxy. The optional AI service runs in its own terminal with `npm run start:ai`; the public production frontend is built with `npm run build`.
+
+Set `KINGDACTYL_CREATOR_YOUTUBE_URL` only after confirming a creator channel URL (`https://www.youtube.com/@HANDLE` or `/channel/ID`). It is blank by default; no channel is invented. The community Discord link remains available in the sidebar and About section.

@@ -31,6 +31,9 @@ export class RateLimiter {
   check(key: string): { allowed: boolean; remaining: number; retryAfterSeconds: number } {
     const now = Date.now();
     if (this.buckets.size > 5000) this.prune();
+    if (this.buckets.size >= 10_000 && !this.buckets.has(key)) {
+      return { allowed: false, remaining: 0, retryAfterSeconds: 60 };
+    }
 
     const bucket = this.buckets.get(key);
     if (!bucket || bucket.resetAt <= now) {
